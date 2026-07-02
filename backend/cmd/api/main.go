@@ -1,0 +1,40 @@
+package main
+
+import (
+	"log"
+	"net/http"
+
+	"go-ip-calculator/backend/internal/config"
+	"go-ip-calculator/backend/internal/database"
+	"go-ip-calculator/backend/internal/repository"
+	"go-ip-calculator/backend/internal/service"
+	httpapi "go-ip-calculator/backend/internal/transport/httpapi"
+)
+
+func main() {
+	cfg := config.Load()
+
+	db, err := database.Open(cfg.DatabaseDriver, cfg.DatabaseDSN)
+	if err != nil {
+		log.Fatalf("open database: %v", err)
+	}
+
+	if err := database.Migrate(db); err != nil {
+		log.Fatalf("migrate database: %v", err)
+	}
+
+	repo := repository.NewGormCalculationRepository(db)
+	calculationService := service.NewCalculationService(repo, cfg.MaxSubnetResults, cfg.CalculationHistoryEnabled)
+	planningService := service.NewPlanningService(cfg.MaxSubnetResults)
+
+	router := httpapi.NewRouter(httpapi.Dependencies{
+		CalculationService: calculationService,
+		PlanningService:    planningService,
+		AllowedOrigins:     cfg.CORSAllowedOrigins,
+	})
+
+	log.Printf("api listening on :%s", cfg.HTTPPort)
+	if err := http.ListenAndServe(":"+cfg.HTTPPort, router); err != nil {
+		log.Fatalf("listen: %v", err)
+	}
+}
