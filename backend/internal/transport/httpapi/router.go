@@ -10,6 +10,7 @@ import (
 type Dependencies struct {
 	CalculationService *service.CalculationService
 	PlanningService    *service.PlanningService
+	PortCheckService   *service.PortCheckService
 	AllowedOrigins     []string
 }
 
@@ -66,6 +67,16 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	if path == "/api/v1/ip-plans/compare" && req.Method == http.MethodPost {
 		r.comparePlans(w, req)
+		return
+	}
+
+	if path == "/api/v1/port-check" && req.Method == http.MethodPost {
+		r.checkPort(w, req)
+		return
+	}
+
+	if path == "/api/v1/port-scan" && req.Method == http.MethodPost {
+		r.scanPorts(w, req)
 		return
 	}
 

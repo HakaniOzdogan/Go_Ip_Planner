@@ -72,6 +72,8 @@ func messageForCode(code string) string {
 		return "Subnet result is larger than the configured limit."
 	case "INVALID_REQUIRED_HOSTS":
 		return "Required hosts must be greater than zero."
+	case "INVALID_PORT":
+		return "Enter a valid port between 1 and 65535."
 	default:
 		return "Request is invalid."
 	}

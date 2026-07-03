@@ -733,6 +733,72 @@ button:disabled {
   font-size: 20px;
 }
 
+.tool-section {
+  margin-top: 28px;
+}
+
+.section-heading {
+  margin-bottom: 14px;
+}
+
+.section-heading h2 {
+  margin: 4px 0 0;
+  font-size: clamp(20px, 2.6vw, 28px);
+  letter-spacing: 0;
+}
+
+.tool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+
+.port-checker form {
+  display: grid;
+  gap: 12px;
+}
+
+.port-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.port-result strong {
+  display: block;
+  font-size: 15px;
+}
+
+.port-result span {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.port-result.open {
+  border-color: #b9dccb;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.port-result.closed {
+  border-color: #f3c2c7;
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.port-result.filtered {
+  border-color: #e2c67a;
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
 .empty-state {
   margin: 0;
   color: var(--muted);

@@ -26,10 +26,12 @@ func main() {
 	repo := repository.NewGormCalculationRepository(db)
 	calculationService := service.NewCalculationService(repo, cfg.MaxSubnetResults, cfg.CalculationHistoryEnabled)
 	planningService := service.NewPlanningService(cfg.MaxSubnetResults)
+	portCheckService := service.NewPortCheckService()
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		CalculationService: calculationService,
 		PlanningService:    planningService,
+		PortCheckService:   portCheckService,
 		AllowedOrigins:     cfg.CORSAllowedOrigins,
 	})
 

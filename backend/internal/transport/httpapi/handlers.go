@@ -131,6 +131,36 @@ func (r *Router) comparePlans(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+func (r *Router) checkPort(w http.ResponseWriter, req *http.Request) {
+	var input service.PortCheckRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	response, err := r.deps.PortCheckService.CheckPort(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (r *Router) scanPorts(w http.ResponseWriter, req *http.Request) {
+	var input service.PortScanRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	response, err := r.deps.PortCheckService.ScanCommonPorts(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
 func intQuery(req *http.Request, key string, fallback int) int {
 	value := strings.TrimSpace(req.URL.Query().Get(key))
 	if value == "" {

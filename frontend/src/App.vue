@@ -8,6 +8,7 @@ import SubnetMap from './components/SubnetMap.vue'
 import HistoryPanel from './components/HistoryPanel.vue'
 import HostPlanner from './components/HostPlanner.vue'
 import InfoPanel from './components/InfoPanel.vue'
+import PortChecker from './components/PortChecker.vue'
 import ComparePlans from './components/ComparePlans.vue'
 import ExportActions from './components/ExportActions.vue'
 import {
@@ -265,6 +266,16 @@ onBeforeUnmount(() => {
           </section>
         </div>
       </div>
+
+      <section class="tool-section">
+        <div class="section-heading">
+          <p class="eyebrow">Network Tools</p>
+          <h2>Port Utilities</h2>
+        </div>
+        <div class="tool-grid">
+          <PortChecker />
+        </div>
+      </section>
     </section>
   </main>
 </template>
