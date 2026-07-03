@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { CircleCheck, CircleX, ListChecks, Plug, ScanLine, ShieldAlert, Star, X } from '@lucide/vue'
 import { checkPort, scanPorts, PortCheckApiError } from '../services/portCheckApi'
+import { commonPorts, portCategoryOrder, type PortCategory } from '../data/commonPorts'
 import type { PortCheckResult, PortScanResult, PortStatus } from '../types/portCheck'
 
 const MY_PORTS_STORAGE_KEY = 'portChecker.myPorts'
@@ -21,22 +22,39 @@ const myPortsLoading = ref(false)
 const myPortsError = ref('')
 const myPortsResult = ref<PortScanResult | null>(null)
 
-const shortcuts = [
-  { label: 'FTP', port: 21 },
-  { label: 'SSH', port: 22 },
-  { label: 'SMTP', port: 25 },
-  { label: 'DNS', port: 53 },
-  { label: 'HTTP', port: 80 },
-  { label: 'HTTPS', port: 443 },
-  { label: 'MySQL', port: 3306 },
-  { label: 'Minecraft', port: 25565 },
-]
-
 const statusLabels: Record<PortStatus, string> = {
   open: 'Open — a service is listening on this port.',
   closed: 'Closed — host is reachable, nothing is listening.',
   filtered: 'Filtered — no response, likely blocked by a firewall.',
 }
+
+const statusFilters: ('all' | PortStatus)[] = ['all', 'open', 'closed', 'filtered']
+const statusFilterLabels: Record<'all' | PortStatus, string> = {
+  all: 'All',
+  open: 'Open',
+  closed: 'Closed',
+  filtered: 'Filtered',
+}
+const resultStatusFilter = ref<'all' | PortStatus>('all')
+const resultQuery = ref('')
+
+const portCategoryMap = new Map(commonPorts.map((p) => [p.port, p.category]))
+const resultCategoryFilters: ('All' | PortCategory)[] = ['All', ...portCategoryOrder]
+const resultCategory = ref<'All' | PortCategory>('All')
+
+function filterResults(items: PortCheckResult[] | undefined): PortCheckResult[] {
+  if (!items) return []
+  const q = resultQuery.value.trim()
+  return items.filter((item) => {
+    if (resultStatusFilter.value !== 'all' && item.status !== resultStatusFilter.value) return false
+    if (resultCategory.value !== 'All' && portCategoryMap.get(item.port) !== resultCategory.value) return false
+    if (q && !String(item.port).includes(q)) return false
+    return true
+  })
+}
+
+const filteredScanResults = computed(() => filterResults(scanResult.value?.results))
+const filteredMyPortsResults = computed(() => filterResults(myPortsResult.value?.results))
 
 async function submit() {
   loading.value = true
@@ -113,7 +131,7 @@ async function checkMyPorts() {
     <form @submit.prevent="submit">
       <label class="field">
         <span>Host / IP</span>
-        <input v-model="host" autocomplete="off" placeholder="192.168.1.1" />
+        <input v-model="host" autocomplete="off" placeholder="192.168.1.1 or example.com" />
       </label>
 
       <label class="field">
@@ -131,18 +149,6 @@ async function checkMyPorts() {
           </button>
         </div>
       </label>
-
-      <div class="button-row">
-        <button
-          v-for="shortcut in shortcuts"
-          :key="shortcut.port"
-          class="secondary-button"
-          type="button"
-          @click="port = shortcut.port"
-        >
-          {{ shortcut.label }}
-        </button>
-      </div>
 
       <button class="primary-button full-width" type="submit" :disabled="!host.trim() || loading">
         <Plug :size="16" />
@@ -197,21 +203,55 @@ async function checkMyPorts() {
       </div>
     </div>
 
+    <div v-if="scanResult || myPortsResult" class="filter-bar">
+      <input v-model="resultQuery" class="filter-search" type="text" placeholder="Search port..." />
+      <div class="filter-chips">
+        <button
+          v-for="status in statusFilters"
+          :key="status"
+          type="button"
+          class="secondary-button"
+          :class="{ active: resultStatusFilter === status }"
+          @click="resultStatusFilter = status"
+        >
+          {{ statusFilterLabels[status] }}
+        </button>
+      </div>
+      <div class="filter-chips">
+        <button
+          v-for="cat in resultCategoryFilters"
+          :key="cat"
+          type="button"
+          class="secondary-button"
+          :class="{ active: resultCategory === cat }"
+          @click="resultCategory = cat"
+        >
+          {{ cat }}
+        </button>
+      </div>
+    </div>
+
     <p v-if="scanError" class="inline-error">{{ scanError }}</p>
 
-    <div v-if="scanResult" class="port-scan-grid">
-      <div v-for="item in scanResult.results" :key="item.port" class="port-scan-item" :class="item.status">
-        <span class="port-scan-port">{{ item.port }}</span>
-        <span class="port-scan-status">{{ item.status }}</span>
+    <div v-if="scanResult">
+      <p v-if="!filteredScanResults.length" class="empty-state">No ports match this filter.</p>
+      <div v-else class="port-scan-grid">
+        <div v-for="item in filteredScanResults" :key="item.port" class="port-scan-item" :class="item.status">
+          <span class="port-scan-port">{{ item.port }}</span>
+          <span class="port-scan-status">{{ item.status }}</span>
+        </div>
       </div>
     </div>
 
     <p v-if="myPortsError" class="inline-error">{{ myPortsError }}</p>
 
-    <div v-if="myPortsResult" class="port-scan-grid">
-      <div v-for="item in myPortsResult.results" :key="item.port" class="port-scan-item" :class="item.status">
-        <span class="port-scan-port">{{ item.port }}</span>
-        <span class="port-scan-status">{{ item.status }}</span>
+    <div v-if="myPortsResult">
+      <p v-if="!filteredMyPortsResults.length" class="empty-state">No ports match this filter.</p>
+      <div v-else class="port-scan-grid">
+        <div v-for="item in filteredMyPortsResults" :key="item.port" class="port-scan-item" :class="item.status">
+          <span class="port-scan-port">{{ item.port }}</span>
+          <span class="port-scan-status">{{ item.status }}</span>
+        </div>
       </div>
     </div>
   </section>

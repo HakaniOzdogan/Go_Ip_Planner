@@ -9,6 +9,8 @@ import HistoryPanel from './components/HistoryPanel.vue'
 import HostPlanner from './components/HostPlanner.vue'
 import InfoPanel from './components/InfoPanel.vue'
 import PortChecker from './components/PortChecker.vue'
+import PortCheckerInfo from './components/PortCheckerInfo.vue'
+import CommonPortsReference from './components/CommonPortsReference.vue'
 import ComparePlans from './components/ComparePlans.vue'
 import ExportActions from './components/ExportActions.vue'
 import {
@@ -266,9 +268,14 @@ onMounted(async () => {
           <p class="eyebrow">Network Tools</p>
           <h2>Port Utilities</h2>
         </div>
-        <div class="tool-grid">
+        <div class="tool-layout">
+          <aside class="tool-sidebar">
+            <PortCheckerInfo />
+          </aside>
           <PortChecker />
         </div>
+
+        <CommonPortsReference />
       </section>
     </section>
   </main>

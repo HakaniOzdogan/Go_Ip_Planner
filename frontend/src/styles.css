@@ -802,6 +802,121 @@ button:disabled {
   align-items: start;
 }
 
+.tool-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) minmax(420px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.tool-sidebar {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.common-ports-panel {
+  margin-top: 20px;
+}
+
+.filter-bar {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.filter-search {
+  width: 100%;
+  min-height: 40px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  outline: none;
+  background: #fbfcfa;
+  color: var(--ink);
+}
+
+.filter-search:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(31, 138, 91, 0.15);
+}
+
+.filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filter-chips .secondary-button.active {
+  border-color: var(--green);
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.common-ports-group {
+  margin-top: 16px;
+}
+
+.common-ports-group:first-of-type {
+  margin-top: 0;
+}
+
+.common-ports-category {
+  margin: 0 0 8px;
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0;
+}
+
+.common-ports-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.common-port-card {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+
+.common-port-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.common-port-number {
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.common-port-abbr {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.common-port-fullname {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.common-port-desc {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .port-checker form {
   display: grid;
   gap: 12px;
@@ -952,7 +1067,8 @@ button:disabled {
 }
 
 @media (max-width: 1240px) {
-  .main-grid {
+  .main-grid,
+  .tool-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 20px;
   }

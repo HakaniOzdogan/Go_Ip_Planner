@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +18,10 @@ const (
 	portDialTimeout = 2 * time.Second
 	scanConcurrency = 20
 	maxScanPorts    = 100
+	maxHostnameLen  = 253
 )
+
+var hostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
 
 var commonPorts = []int{
 	21, 22, 23, 25, 53, 80, 110, 143, 194, 443,
@@ -118,11 +122,17 @@ func (s *PortCheckService) dial(ctx context.Context, host string, port int) stri
 }
 
 func validateHost(value string) (string, error) {
-	addr, err := netip.ParseAddr(strings.TrimSpace(value))
-	if err != nil || !addr.Is4() {
-		return "", subnet.CodeError{Code: "INVALID_IP", Err: errors.New("invalid ipv4 address")}
+	trimmed := strings.TrimSpace(value)
+
+	if addr, err := netip.ParseAddr(trimmed); err == nil && addr.Is4() {
+		return addr.String(), nil
 	}
-	return addr.String(), nil
+
+	if trimmed != "" && len(trimmed) <= maxHostnameLen && hostnamePattern.MatchString(trimmed) {
+		return trimmed, nil
+	}
+
+	return "", subnet.CodeError{Code: "INVALID_HOST", Err: errors.New("invalid ipv4 address or hostname")}
 }
 
 func validatePort(port int) (int, error) {
