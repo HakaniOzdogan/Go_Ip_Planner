@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { CircleCheck, CircleX, Plug, ShieldAlert } from '@lucide/vue'
-import { checkPort, PortCheckApiError } from '../services/portCheckApi'
-import type { PortCheckResult, PortStatus } from '../types/portCheck'
+import { CircleCheck, CircleX, Plug, ScanLine, ShieldAlert } from '@lucide/vue'
+import { checkPort, scanPorts, PortCheckApiError } from '../services/portCheckApi'
+import type { PortCheckResult, PortScanResult, PortStatus } from '../types/portCheck'
 
 const host = ref('')
 const port = ref(80)
 const loading = ref(false)
 const error = ref('')
 const result = ref<PortCheckResult | null>(null)
+
+const scanLoading = ref(false)
+const scanError = ref('')
+const scanResult = ref<PortScanResult | null>(null)
 
 const shortcuts = [
   { label: 'FTP', port: 21 },
@@ -37,6 +41,19 @@ async function submit() {
     error.value = err instanceof PortCheckApiError ? err.message : 'Port check failed.'
   } finally {
     loading.value = false
+  }
+}
+
+async function scan() {
+  scanLoading.value = true
+  scanError.value = ''
+  scanResult.value = null
+  try {
+    scanResult.value = await scanPorts(host.value.trim())
+  } catch (err) {
+    scanError.value = err instanceof PortCheckApiError ? err.message : 'Port scan failed.'
+  } finally {
+    scanLoading.value = false
   }
 }
 </script>
@@ -75,6 +92,16 @@ async function submit() {
         <Plug :size="16" />
         <span>{{ loading ? 'Checking' : 'Check Port' }}</span>
       </button>
+
+      <button
+        class="secondary-button full-width"
+        type="button"
+        :disabled="!host.trim() || scanLoading"
+        @click="scan"
+      >
+        <ScanLine :size="16" />
+        <span>{{ scanLoading ? 'Scanning' : 'Scan Common Ports' }}</span>
+      </button>
     </form>
 
     <p v-if="error" class="inline-error">{{ error }}</p>
@@ -86,6 +113,15 @@ async function submit() {
       <div>
         <strong>{{ result.host }}:{{ result.port }}</strong>
         <span>{{ statusLabels[result.status] }}</span>
+      </div>
+    </div>
+
+    <p v-if="scanError" class="inline-error">{{ scanError }}</p>
+
+    <div v-if="scanResult" class="port-scan-grid">
+      <div v-for="item in scanResult.results" :key="item.port" class="port-scan-item" :class="item.status">
+        <span class="port-scan-port">{{ item.port }}</span>
+        <span class="port-scan-status">{{ item.status }}</span>
       </div>
     </div>
   </section>

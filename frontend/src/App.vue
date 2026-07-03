@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Activity, GitCompare, History, Network, ServerCog } from '@lucide/vue'
+import { computed, onMounted, ref } from 'vue'
+import { Activity, GitCompare, History, Network, Plug, ServerCog } from '@lucide/vue'
 import CalculatorForm from './components/CalculatorForm.vue'
 import ResultSummary from './components/ResultSummary.vue'
 import SubnetTable from './components/SubnetTable.vue'
@@ -34,13 +34,7 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-const resultAreaRef = ref<HTMLElement | null>(null)
-const resultAreaHeight = ref<number | null>(null)
-const isWideLayout = ref(true)
-const historyRailStyle = computed(() => {
-  if (!isWideLayout.value || resultAreaHeight.value === null) return {}
-  return { maxHeight: `${resultAreaHeight.value}px` }
-})
+const activeTab = ref<'calculator' | 'port-checker'>('calculator')
 
 const subnets = computed(() => result.value?.result.subnets ?? [])
 const selectedSubnet = computed(() => {
@@ -144,29 +138,8 @@ function syncQuery(input: CalculateRequest) {
   window.history.replaceState(null, '', query ? `?${query}` : window.location.pathname)
 }
 
-let resultAreaObserver: ResizeObserver | null = null
-let layoutQuery: MediaQueryList | null = null
-
-function updateLayoutMatch() {
-  isWideLayout.value = layoutQuery?.matches ?? true
-}
-
 onMounted(async () => {
   await Promise.all([submit(form.value), refreshHistory()])
-
-  layoutQuery = window.matchMedia('(min-width: 1241px)')
-  updateLayoutMatch()
-  layoutQuery.addEventListener('change', updateLayoutMatch)
-
-  resultAreaObserver = new ResizeObserver((entries) => {
-    resultAreaHeight.value = entries[0]?.contentRect.height ?? null
-  })
-  if (resultAreaRef.value) resultAreaObserver.observe(resultAreaRef.value)
-})
-
-onBeforeUnmount(() => {
-  resultAreaObserver?.disconnect()
-  layoutQuery?.removeEventListener('change', updateLayoutMatch)
 })
 </script>
 
@@ -184,7 +157,28 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="main-grid">
+      <nav class="tab-nav">
+        <button
+          type="button"
+          class="tab-button"
+          :class="{ active: activeTab === 'calculator' }"
+          @click="activeTab = 'calculator'"
+        >
+          <Network :size="16" />
+          <span>Subnet Calculator</span>
+        </button>
+        <button
+          type="button"
+          class="tab-button"
+          :class="{ active: activeTab === 'port-checker' }"
+          @click="activeTab = 'port-checker'"
+        >
+          <Plug :size="16" />
+          <span>Port Checker</span>
+        </button>
+      </nav>
+
+      <div v-if="activeTab === 'calculator'" class="main-grid">
         <div class="control-column">
           <aside class="control-rail">
             <CalculatorForm
@@ -201,7 +195,7 @@ onBeforeUnmount(() => {
 
           <InfoPanel />
 
-          <aside class="history-rail" :style="historyRailStyle">
+          <aside class="history-rail">
             <div class="rail-title">
               <History :size="18" />
               <h2>History</h2>
@@ -216,7 +210,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="result-column">
-          <section ref="resultAreaRef" class="result-area">
+          <section class="result-area">
             <div v-if="errorMessage" class="error-banner">{{ errorMessage }}</div>
 
             <ResultSummary v-if="result" :response="result" />
@@ -267,7 +261,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <section class="tool-section">
+      <section v-if="activeTab === 'port-checker'" class="tool-section">
         <div class="section-heading">
           <p class="eyebrow">Network Tools</p>
           <h2>Port Utilities</h2>

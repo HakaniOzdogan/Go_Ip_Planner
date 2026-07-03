@@ -115,11 +115,42 @@ button:disabled {
   white-space: nowrap;
 }
 
+.tab-nav {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tab-button:hover {
+  color: var(--ink);
+}
+
+.tab-button.active {
+  border-bottom-color: var(--green);
+  color: var(--ink);
+}
+
 .main-grid {
   display: grid;
   grid-template-columns: minmax(280px, 360px) minmax(420px, 1fr);
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .control-column,
@@ -127,6 +158,10 @@ button:disabled {
   display: grid;
   gap: 20px;
   min-width: 0;
+}
+
+.control-column {
+  grid-template-rows: auto auto 1fr;
 }
 
 .control-rail,
@@ -140,13 +175,15 @@ button:disabled {
 .history-rail {
   display: flex;
   flex-direction: column;
-  align-self: start;
+  align-self: stretch;
+  min-height: 0;
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.94);
   box-shadow: var(--shadow);
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .info-list {
@@ -794,6 +831,50 @@ button:disabled {
 }
 
 .port-result.filtered {
+  border-color: #e2c67a;
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.port-scan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.port-scan-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.port-scan-port {
+  font-weight: 700;
+}
+
+.port-scan-status {
+  text-transform: capitalize;
+  font-weight: 600;
+}
+
+.port-scan-item.open {
+  border-color: #b9dccb;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.port-scan-item.closed {
+  border-color: #f3c2c7;
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.port-scan-item.filtered {
   border-color: #e2c67a;
   background: var(--amber-soft);
   color: var(--amber);
