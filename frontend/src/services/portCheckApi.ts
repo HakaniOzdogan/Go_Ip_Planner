@@ -22,10 +22,10 @@ export async function checkPort(input: PortCheckRequest): Promise<PortCheckResul
   })
 }
 
-export async function scanPorts(host: string): Promise<PortScanResult> {
+export async function scanPorts(host: string, ports?: number[]): Promise<PortScanResult> {
   return request('/api/v1/port-scan', {
     method: 'POST',
-    body: JSON.stringify({ host }),
+    body: JSON.stringify({ host, ports }),
   })
 }
 

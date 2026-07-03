@@ -153,7 +153,7 @@ func (r *Router) scanPorts(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	response, err := r.deps.PortCheckService.ScanCommonPorts(req.Context(), input)
+	response, err := r.deps.PortCheckService.ScanPorts(req.Context(), input)
 	if err != nil {
 		handleError(w, err)
 		return

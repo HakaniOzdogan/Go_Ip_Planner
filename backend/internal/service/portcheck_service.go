@@ -16,6 +16,7 @@ import (
 const (
 	portDialTimeout = 2 * time.Second
 	scanConcurrency = 20
+	maxScanPorts    = 100
 )
 
 var commonPorts = []int{
@@ -36,7 +37,8 @@ type PortCheckResult struct {
 }
 
 type PortScanRequest struct {
-	Host string `json:"host"`
+	Host  string `json:"host"`
+	Ports []int  `json:"ports,omitempty"`
 }
 
 type PortScanResult struct {
@@ -65,17 +67,30 @@ func (s *PortCheckService) CheckPort(ctx context.Context, request PortCheckReque
 	return PortCheckResult{Host: host, Port: port, Status: s.dial(ctx, host, port)}, nil
 }
 
-func (s *PortCheckService) ScanCommonPorts(ctx context.Context, request PortScanRequest) (PortScanResult, error) {
+func (s *PortCheckService) ScanPorts(ctx context.Context, request PortScanRequest) (PortScanResult, error) {
 	host, err := validateHost(request.Host)
 	if err != nil {
 		return PortScanResult{}, err
 	}
 
-	results := make([]PortCheckResult, len(commonPorts))
+	ports := request.Ports
+	if len(ports) == 0 {
+		ports = commonPorts
+	}
+	if len(ports) > maxScanPorts {
+		return PortScanResult{}, subnet.CodeError{Code: "TOO_MANY_PORTS", Err: errors.New("too many ports requested")}
+	}
+	for _, port := range ports {
+		if _, err := validatePort(port); err != nil {
+			return PortScanResult{}, err
+		}
+	}
+
+	results := make([]PortCheckResult, len(ports))
 	semaphore := make(chan struct{}, scanConcurrency)
 	var wg sync.WaitGroup
 
-	for i, port := range commonPorts {
+	for i, port := range ports {
 		wg.Add(1)
 		semaphore <- struct{}{}
 		go func(index, port int) {

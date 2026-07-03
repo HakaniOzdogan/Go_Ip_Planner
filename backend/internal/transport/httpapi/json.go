@@ -74,6 +74,8 @@ func messageForCode(code string) string {
 		return "Required hosts must be greater than zero."
 	case "INVALID_PORT":
 		return "Enter a valid port between 1 and 65535."
+	case "TOO_MANY_PORTS":
+		return "Too many ports requested in a single scan."
 	default:
 		return "Request is invalid."
 	}

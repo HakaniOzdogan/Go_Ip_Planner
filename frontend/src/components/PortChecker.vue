@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { CircleCheck, CircleX, Plug, ScanLine, ShieldAlert } from '@lucide/vue'
+import { CircleCheck, CircleX, ListChecks, Plug, ScanLine, ShieldAlert, Star, X } from '@lucide/vue'
 import { checkPort, scanPorts, PortCheckApiError } from '../services/portCheckApi'
 import type { PortCheckResult, PortScanResult, PortStatus } from '../types/portCheck'
+
+const MY_PORTS_STORAGE_KEY = 'portChecker.myPorts'
 
 const host = ref('')
 const port = ref(80)
@@ -13,6 +15,11 @@ const result = ref<PortCheckResult | null>(null)
 const scanLoading = ref(false)
 const scanError = ref('')
 const scanResult = ref<PortScanResult | null>(null)
+
+const myPorts = ref<number[]>(loadMyPorts())
+const myPortsLoading = ref(false)
+const myPortsError = ref('')
+const myPortsResult = ref<PortScanResult | null>(null)
 
 const shortcuts = [
   { label: 'FTP', port: 21 },
@@ -56,6 +63,44 @@ async function scan() {
     scanLoading.value = false
   }
 }
+
+function loadMyPorts(): number[] {
+  try {
+    const raw = localStorage.getItem(MY_PORTS_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function saveMyPorts() {
+  localStorage.setItem(MY_PORTS_STORAGE_KEY, JSON.stringify(myPorts.value))
+}
+
+function addCurrentPortToMyPorts() {
+  if (!port.value || myPorts.value.includes(port.value)) return
+  myPorts.value = [...myPorts.value, port.value].sort((a, b) => a - b)
+  saveMyPorts()
+}
+
+function removeFromMyPorts(target: number) {
+  myPorts.value = myPorts.value.filter((p) => p !== target)
+  saveMyPorts()
+}
+
+async function checkMyPorts() {
+  myPortsLoading.value = true
+  myPortsError.value = ''
+  myPortsResult.value = null
+  try {
+    myPortsResult.value = await scanPorts(host.value.trim(), myPorts.value)
+  } catch (err) {
+    myPortsError.value = err instanceof PortCheckApiError ? err.message : 'Port scan failed.'
+  } finally {
+    myPortsLoading.value = false
+  }
+}
 </script>
 
 <template>
@@ -73,7 +118,18 @@ async function scan() {
 
       <label class="field">
         <span>Port</span>
-        <input v-model.number="port" type="number" min="1" max="65535" placeholder="80" />
+        <div class="field-with-action">
+          <input v-model.number="port" type="number" min="1" max="65535" placeholder="80" />
+          <button
+            type="button"
+            class="icon-button"
+            title="Mark this port"
+            :disabled="!port || myPorts.includes(port)"
+            @click="addCurrentPortToMyPorts"
+          >
+            <Star :size="16" />
+          </button>
+        </div>
       </label>
 
       <div class="button-row">
@@ -102,6 +158,31 @@ async function scan() {
         <ScanLine :size="16" />
         <span>{{ scanLoading ? 'Scanning' : 'Scan Common Ports' }}</span>
       </button>
+
+      <div class="my-ports">
+        <span class="my-ports-label">My Ports</span>
+        <p v-if="!myPorts.length" class="empty-state">
+          No marked ports yet — use the star button next to Port to add one.
+        </p>
+        <div v-else class="my-ports-chips">
+          <span v-for="p in myPorts" :key="p" class="my-port-chip">
+            {{ p }}
+            <button type="button" title="Remove" @click="removeFromMyPorts(p)">
+              <X :size="12" />
+            </button>
+          </span>
+        </div>
+        <button
+          v-if="myPorts.length"
+          class="secondary-button full-width"
+          type="button"
+          :disabled="!host.trim() || myPortsLoading"
+          @click="checkMyPorts"
+        >
+          <ListChecks :size="16" />
+          <span>{{ myPortsLoading ? 'Checking' : 'Check My Ports' }}</span>
+        </button>
+      </div>
     </form>
 
     <p v-if="error" class="inline-error">{{ error }}</p>
@@ -120,6 +201,15 @@ async function scan() {
 
     <div v-if="scanResult" class="port-scan-grid">
       <div v-for="item in scanResult.results" :key="item.port" class="port-scan-item" :class="item.status">
+        <span class="port-scan-port">{{ item.port }}</span>
+        <span class="port-scan-status">{{ item.status }}</span>
+      </div>
+    </div>
+
+    <p v-if="myPortsError" class="inline-error">{{ myPortsError }}</p>
+
+    <div v-if="myPortsResult" class="port-scan-grid">
+      <div v-for="item in myPortsResult.results" :key="item.port" class="port-scan-item" :class="item.status">
         <span class="port-scan-port">{{ item.port }}</span>
         <span class="port-scan-status">{{ item.status }}</span>
       </div>
