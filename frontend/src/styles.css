@@ -68,6 +68,7 @@ button:disabled {
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
@@ -116,9 +117,16 @@ button:disabled {
 
 .main-grid {
   display: grid;
-  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr) minmax(240px, 300px);
-  gap: 16px;
+  grid-template-columns: minmax(280px, 360px) minmax(420px, 1fr);
+  gap: 20px;
   align-items: start;
+}
+
+.control-column,
+.result-column {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
 }
 
 .control-rail,
@@ -126,6 +134,51 @@ button:disabled {
 .result-area {
   display: grid;
   gap: 14px;
+  min-width: 0;
+}
+
+.history-rail {
+  display: flex;
+  flex-direction: column;
+  align-self: start;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.info-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.info-list div {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.info-list div:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.info-list dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.info-list dd {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .panel {
@@ -300,11 +353,13 @@ button:disabled {
 
 .result-summary {
   display: grid;
-  gap: 16px;
+  gap: 12px;
+  padding: 14px;
 }
 
 .summary-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
@@ -313,7 +368,7 @@ button:disabled {
 .summary-head h2 {
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: clamp(24px, 3vw, 36px);
+  font-size: clamp(24px, 2.4vw, 32px);
   line-height: 1.1;
   letter-spacing: 0;
 }
@@ -331,8 +386,8 @@ button:disabled {
 }
 
 .metric {
-  min-height: 78px;
-  padding: 12px;
+  min-height: 64px;
+  padding: 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface-subtle);
@@ -350,8 +405,8 @@ button:disabled {
 .metric strong,
 .detail-list dd {
   display: block;
-  margin-top: 8px;
-  font-size: 19px;
+  margin-top: 6px;
+  font-size: 17px;
   font-weight: 900;
   overflow-wrap: anywhere;
 }
@@ -363,8 +418,8 @@ button:disabled {
 
 .result-line {
   display: grid;
-  gap: 8px;
-  padding: 10px;
+  gap: 6px;
+  padding: 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: #ffffff;
@@ -393,12 +448,12 @@ button:disabled {
   display: block;
   width: 100%;
   overflow-x: auto;
-  padding: 8px 10px;
+  padding: 6px 8px;
   border-radius: 8px;
   background: #182026;
   color: #dce7e2;
   font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.4;
   white-space: nowrap;
 }
@@ -535,13 +590,31 @@ button:disabled {
 }
 
 .history-panel {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   gap: 12px;
 }
 
 .history-list {
   display: grid;
   gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.history-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.history-pager span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
 }
 
 .history-item {
@@ -608,16 +681,27 @@ button:disabled {
 
 .compare-panel {
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 
 .compare-controls {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.72fr) minmax(120px, 0.72fr) auto;
   align-items: end;
 }
 
 .compare-controls .field {
-  min-width: 120px;
-  flex: 1;
+  min-width: 0;
+}
+
+.compare-controls .field input {
+  min-height: 36px;
+  padding: 7px 10px;
+}
+
+.compare-controls .secondary-button {
+  min-height: 36px;
+  padding: 0 10px;
 }
 
 .compare-results {
@@ -656,13 +740,10 @@ button:disabled {
   font-weight: 700;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1240px) {
   .main-grid {
-    grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
-  }
-
-  .history-rail {
-    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
   }
 }
 
@@ -677,7 +758,6 @@ button:disabled {
     flex-direction: column;
   }
 
-  .main-grid,
   .split-layout {
     grid-template-columns: 1fr;
   }
@@ -685,6 +765,10 @@ button:disabled {
   .metric-grid,
   .compare-results {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .compare-controls {
+    grid-template-columns: 1fr;
   }
 }
 
