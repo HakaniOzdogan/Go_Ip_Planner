@@ -3,8 +3,8 @@ package database
 import (
 	"fmt"
 
+	"github.com/glebarez/sqlite"
 	"go-ip-calculator/backend/internal/repository"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 

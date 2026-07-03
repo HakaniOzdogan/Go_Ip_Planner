@@ -1,72 +1,72 @@
 package subnet
 
 type CalculateInput struct {
-	Address       string
-	Mask          string
-	SecondaryMask string
+	Address       string `json:"address"`
+	Mask          string `json:"mask"`
+	SecondaryMask string `json:"secondaryMask"`
 }
 
 type CalculationResult struct {
-	Address       IPLine
-	Netmask       MaskLine
-	Wildcard      IPLine
-	Network       NetworkLine
-	Broadcast     IPLine
-	HostMin       IPLine
-	HostMax       IPLine
-	HostsPerNet   uint64
-	ClassName     string
-	IsPrivate     bool
-	Subnets       []SubnetResult
-	SubnetSummary SubnetSummary
+	Address       IPLine         `json:"address"`
+	Netmask       MaskLine       `json:"netmask"`
+	Wildcard      IPLine         `json:"wildcard"`
+	Network       NetworkLine    `json:"network"`
+	Broadcast     IPLine         `json:"broadcast"`
+	HostMin       IPLine         `json:"hostMin"`
+	HostMax       IPLine         `json:"hostMax"`
+	HostsPerNet   uint64         `json:"hostsPerNet"`
+	ClassName     string         `json:"className"`
+	IsPrivate     bool           `json:"isPrivate"`
+	Subnets       []SubnetResult `json:"subnets"`
+	SubnetSummary SubnetSummary  `json:"subnetSummary"`
 }
 
 type IPLine struct {
-	Value  string
-	Binary BinaryView
+	Value  string     `json:"value"`
+	Binary BinaryView `json:"binary"`
 }
 
 type MaskLine struct {
-	Value  string
-	Prefix int
-	Binary BinaryView
+	Value  string     `json:"value"`
+	Prefix int        `json:"prefix"`
+	Binary BinaryView `json:"binary"`
 }
 
 type NetworkLine struct {
-	Value  string
-	CIDR   string
-	Binary BinaryView
+	Value  string     `json:"value"`
+	CIDR   string     `json:"cidr"`
+	Binary BinaryView `json:"binary"`
 }
 
 type BinaryView struct {
-	Full        string
-	Octets      []string
-	PrefixBits  int
-	NetworkPart string
-	HostPart    string
+	Full        string   `json:"full"`
+	Octets      []string `json:"octets"`
+	PrefixBits  int      `json:"prefixBits"`
+	NetworkPart string   `json:"networkPart"`
+	HostPart    string   `json:"hostPart"`
 }
 
 type SubnetResult struct {
-	Network     string
-	Broadcast   string
-	HostMin     string
-	HostMax     string
-	HostsPerNet uint64
+	Network     string `json:"network"`
+	Broadcast   string `json:"broadcast"`
+	HostMin     string `json:"hostMin"`
+	HostMax     string `json:"hostMax"`
+	HostsPerNet uint64 `json:"hostsPerNet"`
 }
 
 type SubnetSummary struct {
-	Mode             string
-	SubnetCount      int
-	TotalUsableHosts uint64
-	Limit            int
-	Truncated        bool
+	Mode             string `json:"mode"`
+	SubnetCount      int    `json:"subnetCount"`
+	TotalUsableHosts uint64 `json:"totalUsableHosts"`
+	Limit            int    `json:"limit"`
+	Truncated        bool   `json:"truncated"`
 }
 
 type HostSuggestion struct {
-	RequiredHosts  uint64
-	SuggestedPrefix int
-	SuggestedMask   string
-	UsableHosts     uint64
-	WastedHosts     uint64
-	FitsBaseNetwork bool
+	RequiredHosts   uint64 `json:"requiredHosts"`
+	SuggestedPrefix int    `json:"suggestedPrefix"`
+	SuggestedMask   string `json:"suggestedMask"`
+	UsableHosts     uint64 `json:"usableHosts"`
+	WastedHosts     uint64 `json:"wastedHosts"`
+	FitsBaseNetwork bool   `json:"fitsBaseNetwork"`
 }

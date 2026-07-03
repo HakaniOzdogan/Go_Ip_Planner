@@ -3,14 +3,14 @@ package subnet
 import "errors"
 
 var (
-	ErrInvalidIP             = errors.New("invalid ipv4 address")
-	ErrInvalidMask           = errors.New("invalid netmask")
-	ErrInvalidSecondaryMask  = errors.New("invalid secondary netmask")
-	ErrNonContiguousMask     = errors.New("non-contiguous netmask")
-	ErrSubnetLimitExceeded   = errors.New("subnet limit exceeded")
-	ErrUnsupportedIPVersion  = errors.New("unsupported ip version")
-	ErrInvalidRequiredHosts  = errors.New("required hosts must be greater than zero")
-	ErrBaseNetworkTooSmall   = errors.New("suggested subnet does not fit base network")
+	ErrInvalidIP            = errors.New("invalid ipv4 address")
+	ErrInvalidMask          = errors.New("invalid netmask")
+	ErrInvalidSecondaryMask = errors.New("invalid secondary netmask")
+	ErrNonContiguousMask    = errors.New("non-contiguous netmask")
+	ErrSubnetLimitExceeded  = errors.New("subnet limit exceeded")
+	ErrUnsupportedIPVersion = errors.New("unsupported ip version")
+	ErrInvalidRequiredHosts = errors.New("required hosts must be greater than zero")
+	ErrBaseNetworkTooSmall  = errors.New("suggested subnet does not fit base network")
 )
 
 type CodeError struct {

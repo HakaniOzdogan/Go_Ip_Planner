@@ -1,0 +1,23 @@
+# Go
+bin/
+*.exe
+*.test
+
+# Frontend
+node_modules/
+dist/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Local database files
+*.db
+*.db-shm
+*.db-wal
+
+# Local runtime logs
+logs/
+
+# Editor and OS noise
+.DS_Store
+Thumbs.db

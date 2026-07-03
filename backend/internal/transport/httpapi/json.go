@@ -1,0 +1,78 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"go-ip-calculator/backend/internal/domain/subnet"
+	"go-ip-calculator/backend/internal/repository"
+)
+
+type errorResponse struct {
+	Error apiError `json:"error"`
+}
+
+type apiError struct {
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
+}
+
+func readJSON(r *http.Request, target any) error {
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(target)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string, details map[string]any) {
+	writeJSON(w, status, errorResponse{Error: apiError{Code: code, Message: message, Details: details}})
+}
+
+func handleError(w http.ResponseWriter, err error) {
+	var coded subnet.CodeError
+	if errors.As(err, &coded) {
+		status := http.StatusBadRequest
+		if coded.Code == "SUBNET_LIMIT_EXCEEDED" {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, status, coded.Code, messageForCode(coded.Code), nil)
+		return
+	}
+
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Calculation not found.", nil)
+		return
+	}
+
+	if err != nil && err.Error() == "unsupported export format" {
+		writeError(w, http.StatusBadRequest, "UNSUPPORTED_EXPORT_FORMAT", "Supported export formats are json, csv and txt.", nil)
+		return
+	}
+
+	writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unexpected server error.", nil)
+}
+
+func messageForCode(code string) string {
+	switch code {
+	case "INVALID_IP":
+		return "Enter a valid IPv4 address."
+	case "INVALID_MASK":
+		return "Enter a valid netmask between 0 and 32 or dotted decimal format."
+	case "INVALID_SECONDARY_MASK":
+		return "Enter a valid secondary netmask."
+	case "NON_CONTIGUOUS_MASK":
+		return "Dotted decimal netmask must contain contiguous bits."
+	case "SUBNET_LIMIT_EXCEEDED":
+		return "Subnet result is larger than the configured limit."
+	case "INVALID_REQUIRED_HOSTS":
+		return "Required hosts must be greater than zero."
+	default:
+		return "Request is invalid."
+	}
+}
