@@ -14,6 +14,7 @@ import CommonPortsReference from './components/CommonPortsReference.vue'
 import ComparePlans from './components/ComparePlans.vue'
 import ExportActions from './components/ExportActions.vue'
 import NetworkScanner from './components/NetworkScanner.vue'
+import NetworkScannerInfo from './components/NetworkScannerInfo.vue'
 import {
   calculateIp,
   getCalculation,
@@ -293,7 +294,12 @@ onMounted(async () => {
           <p class="eyebrow">Network Tools</p>
           <h2>Network Scanner</h2>
         </div>
-        <NetworkScanner />
+        <div class="tool-layout">
+          <aside class="tool-sidebar">
+            <NetworkScannerInfo />
+          </aside>
+          <NetworkScanner />
+        </div>
       </section>
     </section>
   </main>
