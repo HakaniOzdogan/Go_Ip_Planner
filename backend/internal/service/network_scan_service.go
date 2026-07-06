@@ -44,6 +44,20 @@ type NetworkScanResult struct {
 	Results      []NetworkHostResult `json:"results"`
 }
 
+// ScanEvent is one message in a ScanNetworkStream: either a single host that
+// just finished (with a running total attached, so the caller doesn't have
+// to keep its own counters) or the terminal "done"/"error" event.
+type ScanEvent struct {
+	Type    string             `json:"type"` // "host" | "done" | "error"
+	Host    *NetworkHostResult `json:"host,omitempty"`
+	Scanned int                `json:"scanned,omitempty"`
+	Total   int                `json:"total,omitempty"`
+	Alive   int                `json:"alive,omitempty"`
+	Result  *NetworkScanResult `json:"result,omitempty"`
+	Code    string             `json:"code,omitempty"`
+	Message string             `json:"message,omitempty"`
+}
+
 type NetworkScanService struct {
 	portCheck *PortCheckService
 }
@@ -53,6 +67,20 @@ func NewNetworkScanService(portCheck *PortCheckService) *NetworkScanService {
 }
 
 func (s *NetworkScanService) ScanNetwork(ctx context.Context, request NetworkScanRequest) (NetworkScanResult, error) {
+	return s.scan(ctx, request, nil)
+}
+
+// ScanNetworkStream runs the same scan as ScanNetwork, but also pushes a
+// ScanEvent onto events after every host finishes (plus a final "done"
+// event carrying the same result ScanNetwork would return). Passing a
+// buffered channel lets the caller relay progress to a client — e.g. over
+// Server-Sent Events — instead of blocking silently until everything is
+// scanned.
+func (s *NetworkScanService) ScanNetworkStream(ctx context.Context, request NetworkScanRequest, events chan<- ScanEvent) (NetworkScanResult, error) {
+	return s.scan(ctx, request, events)
+}
+
+func (s *NetworkScanService) scan(ctx context.Context, request NetworkScanRequest, events chan<- ScanEvent) (NetworkScanResult, error) {
 	groups, err := subnet.ExpandTargets(request.Targets)
 	if err != nil {
 		return NetworkScanResult{}, err
@@ -70,8 +98,14 @@ func (s *NetworkScanService) ScanNetwork(ctx context.Context, request NetworkSca
 		}
 	}
 
+	total := 0
+	for _, group := range groups {
+		total += len(group.Hosts)
+	}
+
 	var results []NetworkHostResult
-	hostsScanned := 0
+	var mu sync.Mutex
+	scanned := 0
 	aliveCount := 0
 
 	// Groups (comma-separated targets) are scanned one at a time, in the
@@ -89,26 +123,40 @@ func (s *NetworkScanService) ScanNetwork(ctx context.Context, request NetworkSca
 			go func(index int, host string) {
 				defer wg.Done()
 				defer func() { <-semaphore }()
-				groupResults[index] = s.scanHost(ctx, host, ports)
+
+				result := s.scanHost(ctx, host, ports)
+				groupResults[index] = result
+
+				mu.Lock()
+				scanned++
+				if result.Alive {
+					aliveCount++
+				}
+				snapshotScanned, snapshotAlive := scanned, aliveCount
+				mu.Unlock()
+
+				if events != nil {
+					events <- ScanEvent{Type: "host", Host: &result, Scanned: snapshotScanned, Total: total, Alive: snapshotAlive}
+				}
 			}(i, host)
 		}
 		wg.Wait()
 
-		for _, result := range groupResults {
-			if result.Alive {
-				aliveCount++
-			}
-		}
-		hostsScanned += len(group.Hosts)
 		results = append(results, groupResults...)
 	}
 
-	return NetworkScanResult{
+	final := NetworkScanResult{
 		Targets:      request.Targets,
-		HostsScanned: hostsScanned,
+		HostsScanned: scanned,
 		AliveCount:   aliveCount,
 		Results:      results,
-	}, nil
+	}
+
+	if events != nil {
+		events <- ScanEvent{Type: "done", Result: &final}
+	}
+
+	return final, nil
 }
 
 func (s *NetworkScanService) scanHost(ctx context.Context, host string, ports []int) NetworkHostResult {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { Clock, Radar, Wifi, WifiOff } from '@lucide/vue'
-import { scanNetwork, NetworkScanApiError } from '../services/networkScanApi'
+import { streamNetworkScan } from '../services/networkScanApi'
 import { commonPorts } from '../data/commonPorts'
 import type { NetworkHostResult, NetworkScanResult } from '../types/networkScan'
 
@@ -11,27 +11,58 @@ const showOnlyAlive = ref(true)
 const loading = ref(false)
 const error = ref('')
 const result = ref<NetworkScanResult | null>(null)
+const progress = ref<{ scanned: number; total: number } | null>(null)
+
+let stopStream: (() => void) | null = null
 
 const displayedHosts = computed(() => {
   if (!result.value) return []
   return showOnlyAlive.value ? result.value.results.filter((host) => host.alive) : result.value.results
 })
 
-async function submit() {
+const progressPercent = computed(() => {
+  if (!progress.value || progress.value.total === 0) return 0
+  return Math.round((progress.value.scanned / progress.value.total) * 100)
+})
+
+function submit() {
+  stopStream?.()
+
   loading.value = true
   error.value = ''
-  result.value = null
-  try {
-    result.value = await scanNetwork({
+  progress.value = { scanned: 0, total: 0 }
+  result.value = { targets: targets.value.trim(), hostsScanned: 0, aliveCount: 0, results: [] }
+
+  stopStream = streamNetworkScan(
+    {
       targets: targets.value.trim(),
       ports: includePorts.value ? commonPorts.map((p) => p.port) : undefined,
-    })
-  } catch (err) {
-    error.value = err instanceof NetworkScanApiError ? err.message : 'Network scan failed.'
-  } finally {
-    loading.value = false
-  }
+    },
+    {
+      onHost(event) {
+        // Hosts arrive in whichever order they finish responding in, not
+        // in address order — that's the point of streaming, and it mirrors
+        // how Advanced IP Scanner fills its table in live.
+        result.value!.results.push(event.host)
+        result.value!.hostsScanned = event.scanned
+        result.value!.aliveCount = event.alive
+        progress.value = { scanned: event.scanned, total: event.total }
+      },
+      onDone(final) {
+        result.value = final
+        progress.value = null
+        loading.value = false
+      },
+      onError(message) {
+        error.value = message
+        progress.value = null
+        loading.value = false
+      },
+    },
+  )
 }
+
+onUnmounted(() => stopStream?.())
 
 function openPortCount(host: NetworkHostResult): number {
   return host.ports?.filter((p) => p.status === 'open').length ?? 0
@@ -64,10 +95,20 @@ function openPortCount(host: NetworkHostResult): number {
         <Radar :size="16" />
         <span>{{ loading ? 'Scanning' : 'Scan Network' }}</span>
       </button>
-      <div v-if="loading" class="progress-bar" role="status" aria-label="Scanning in progress">
-        <div class="progress-bar-fill"></div>
+      <div
+        v-if="loading && progress"
+        class="progress-bar"
+        role="progressbar"
+        :aria-valuenow="progress.scanned"
+        :aria-valuemin="0"
+        :aria-valuemax="progress.total"
+      >
+        <div class="progress-bar-fill" :style="{ width: progressPercent + '%' }"></div>
       </div>
-      <p class="field-hint">
+      <p v-if="loading && progress" class="field-hint">
+        {{ progress.scanned }} / {{ progress.total || '…' }} hosts checked ({{ progressPercent }}%)
+      </p>
+      <p v-else class="field-hint">
         Comma-separate multiple targets. CIDR ("a.b.c.d/n"), full range ("a.b.c.d-e.f.g.h") or
         last-octet shorthand ("a.b.c.1-254") — up to 8192 addresses combined. Ranges are scanned
         one at a time, in the order listed.

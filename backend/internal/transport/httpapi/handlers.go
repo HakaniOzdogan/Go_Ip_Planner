@@ -176,6 +176,60 @@ func (r *Router) scanNetwork(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+// streamNetworkScan is the Server-Sent Events counterpart of scanNetwork: it
+// uses GET + query params (SSE's EventSource API can't send a POST body)
+// and pushes one "host" event per completed probe, ending in a "done" or
+// "error" event, so the frontend can render real progress instead of a
+// spinner that gives no sense of how far along the scan is.
+func (r *Router) streamNetworkScan(w http.ResponseWriter, req *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "Streaming responses are not supported.", nil)
+		return
+	}
+
+	query := req.URL.Query()
+	input := service.NetworkScanRequest{Targets: query.Get("targets")}
+	if raw := strings.TrimSpace(query.Get("ports")); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			port, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_PORT", "Ports must be a comma-separated list of numbers.", nil)
+				return
+			}
+			input.Ports = append(input.Ports, port)
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	events := make(chan service.ScanEvent, 32)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.deps.NetworkScanService.ScanNetworkStream(req.Context(), input, events)
+		done <- err
+		close(events)
+	}()
+
+	for event := range events {
+		writeSSEEvent(w, event)
+		flusher.Flush()
+	}
+
+	// Validation errors (bad target syntax, too-large network, ...) surface
+	// here rather than as a normal 4xx response, because the 200 + SSE
+	// headers above are already committed by the time scan() can fail.
+	if err := <-done; err != nil {
+		apiErr := apiErrorFromErr(err)
+		writeSSEEvent(w, service.ScanEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
+		flusher.Flush()
+	}
+}
+
 func intQuery(req *http.Request, key string, fallback int) int {
 	value := strings.TrimSpace(req.URL.Query().Get(key))
 	if value == "" {

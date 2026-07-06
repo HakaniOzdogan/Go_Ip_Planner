@@ -99,9 +99,16 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Network Scanner panel: expands a CIDR into hosts and probes each one.
+	// Network Scanner panel: expands a target spec into hosts and probes
+	// each one. The GET variant streams progress over SSE; EventSource (the
+	// browser API that consumes it) can only issue GET requests.
 	if path == "/api/v1/network-scan" && req.Method == http.MethodPost {
 		r.scanNetwork(w, req)
+		return
+	}
+
+	if path == "/api/v1/network-scan/stream" && req.Method == http.MethodGet {
+		r.streamNetworkScan(w, req)
 		return
 	}
 

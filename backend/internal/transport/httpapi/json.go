@@ -59,6 +59,29 @@ func handleError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unexpected server error.", nil)
 }
 
+// apiErrorFromErr mirrors handleError's classification, but returns the
+// code/message pair instead of writing a response — a streaming handler
+// can't send a normal error status once it has already started writing
+// SSE events, so it needs to fold the error into the stream itself.
+func apiErrorFromErr(err error) apiError {
+	var coded subnet.CodeError
+	if errors.As(err, &coded) {
+		return apiError{Code: coded.Code, Message: messageForCode(coded.Code)}
+	}
+	return apiError{Code: "INTERNAL_ERROR", Message: "Unexpected server error."}
+}
+
+// writeSSEEvent writes one Server-Sent Events message. The caller is
+// responsible for flushing afterwards so the client receives it immediately
+// instead of waiting for Go's response buffering to fill up.
+func writeSSEEvent(w http.ResponseWriter, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(w, "data: %s\n\n", data)
+}
+
 func messageForCode(code string) string {
 	switch code {
 	case "INVALID_IP":
