@@ -28,12 +28,14 @@ func main() {
 	planningService := service.NewPlanningService(cfg.MaxSubnetResults)
 	portCheckService := service.NewPortCheckService()
 	networkScanService := service.NewNetworkScanService(portCheckService)
+	sslCheckService := service.NewSslCheckService()
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		CalculationService: calculationService,
 		PlanningService:    planningService,
 		PortCheckService:   portCheckService,
 		NetworkScanService: networkScanService,
+		SslCheckService:    sslCheckService,
 		AllowedOrigins:     cfg.CORSAllowedOrigins,
 	})
 

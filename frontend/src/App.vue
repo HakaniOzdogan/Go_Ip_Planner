@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Activity, GitCompare, History, Network, Plug, Radar, ServerCog } from '@lucide/vue'
+import { Activity, GitCompare, History, Lock, Network, Plug, Radar, ServerCog } from '@lucide/vue'
 import CalculatorForm from './components/CalculatorForm.vue'
 import ResultSummary from './components/ResultSummary.vue'
 import SubnetTable from './components/SubnetTable.vue'
@@ -15,6 +15,8 @@ import ComparePlans from './components/ComparePlans.vue'
 import ExportActions from './components/ExportActions.vue'
 import NetworkScanner from './components/NetworkScanner.vue'
 import NetworkScannerInfo from './components/NetworkScannerInfo.vue'
+import SslChecker from './components/SslChecker.vue'
+import SslCheckerInfo from './components/SslCheckerInfo.vue'
 import {
   calculateIp,
   getCalculation,
@@ -38,7 +40,7 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner'>('calculator')
+const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker'>('calculator')
 
 const subnets = computed(() => result.value?.result.subnets ?? [])
 const selectedSubnet = computed(() => {
@@ -189,6 +191,15 @@ onMounted(async () => {
           <Radar :size="16" />
           <span>Network Scanner</span>
         </button>
+        <button
+          type="button"
+          class="tab-button"
+          :class="{ active: activeTab === 'ssl-checker' }"
+          @click="activeTab = 'ssl-checker'"
+        >
+          <Lock :size="16" />
+          <span>SSL Checker</span>
+        </button>
       </nav>
 
       <div v-if="activeTab === 'calculator'" class="main-grid">
@@ -299,6 +310,19 @@ onMounted(async () => {
             <NetworkScannerInfo />
           </aside>
           <NetworkScanner />
+        </div>
+      </section>
+
+      <section v-if="activeTab === 'ssl-checker'" class="tool-section">
+        <div class="section-heading">
+          <p class="eyebrow">Network Tools</p>
+          <h2>SSL Checker</h2>
+        </div>
+        <div class="tool-layout">
+          <aside class="tool-sidebar">
+            <SslCheckerInfo />
+          </aside>
+          <SslChecker />
         </div>
       </section>
     </section>

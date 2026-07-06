@@ -106,6 +106,8 @@ func messageForCode(code string) string {
 		return fmt.Sprintf("Combined scan targets exceed the %d address limit.", subnet.MaxScanHosts)
 	case "INVALID_TARGET":
 		return "Enter a valid IP, CIDR block, or range (e.g. 192.168.1.0/24, 192.168.1.1-254, 10.0.0.1-10.0.0.50)."
+	case "TLS_CONNECTION_FAILED":
+		return "Could not establish a TLS connection to this host and port."
 	default:
 		return "Request is invalid."
 	}

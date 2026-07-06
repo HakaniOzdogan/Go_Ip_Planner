@@ -230,6 +230,21 @@ func (r *Router) streamNetworkScan(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+func (r *Router) checkSsl(w http.ResponseWriter, req *http.Request) {
+	var input service.SslCheckRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	response, err := r.deps.SslCheckService.CheckCertificate(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
 func intQuery(req *http.Request, key string, fallback int) int {
 	value := strings.TrimSpace(req.URL.Query().Get(key))
 	if value == "" {
