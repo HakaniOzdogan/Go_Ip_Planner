@@ -22,8 +22,11 @@ const (
 var liveProbePorts = []int{80, 443, 22, 445, 3389}
 
 type NetworkScanRequest struct {
-	CIDR  string `json:"cidr"`
-	Ports []int  `json:"ports,omitempty"`
+	// Targets is a comma-separated list of CIDR blocks, full ranges
+	// ("a.b.c.d-e.f.g.h") or last-octet shorthand ranges ("a.b.c.1-254").
+	// See subnet.ExpandTargets for the exact grammar.
+	Targets string `json:"targets"`
+	Ports   []int  `json:"ports,omitempty"`
 }
 
 type NetworkHostResult struct {
@@ -35,7 +38,7 @@ type NetworkHostResult struct {
 }
 
 type NetworkScanResult struct {
-	Network      string              `json:"network"`
+	Targets      string              `json:"targets"`
 	HostsScanned int                 `json:"hostsScanned"`
 	AliveCount   int                 `json:"aliveCount"`
 	Results      []NetworkHostResult `json:"results"`
@@ -50,7 +53,7 @@ func NewNetworkScanService(portCheck *PortCheckService) *NetworkScanService {
 }
 
 func (s *NetworkScanService) ScanNetwork(ctx context.Context, request NetworkScanRequest) (NetworkScanResult, error) {
-	hosts, err := subnet.HostList(request.CIDR)
+	groups, err := subnet.ExpandTargets(request.Targets)
 	if err != nil {
 		return NetworkScanResult{}, err
 	}
@@ -67,31 +70,42 @@ func (s *NetworkScanService) ScanNetwork(ctx context.Context, request NetworkSca
 		}
 	}
 
-	results := make([]NetworkHostResult, len(hosts))
-	semaphore := make(chan struct{}, networkScanConcurrency)
-	var wg sync.WaitGroup
-
-	for i, host := range hosts {
-		wg.Add(1)
-		semaphore <- struct{}{}
-		go func(index int, host string) {
-			defer wg.Done()
-			defer func() { <-semaphore }()
-			results[index] = s.scanHost(ctx, host, ports)
-		}(i, host)
-	}
-	wg.Wait()
-
+	var results []NetworkHostResult
+	hostsScanned := 0
 	aliveCount := 0
-	for _, result := range results {
-		if result.Alive {
-			aliveCount++
+
+	// Groups (comma-separated targets) are scanned one at a time, in the
+	// order the caller listed them, so a long target list can't flood the
+	// network all at once — only hosts within the current group are probed
+	// concurrently.
+	for _, group := range groups {
+		groupResults := make([]NetworkHostResult, len(group.Hosts))
+		semaphore := make(chan struct{}, networkScanConcurrency)
+		var wg sync.WaitGroup
+
+		for i, host := range group.Hosts {
+			wg.Add(1)
+			semaphore <- struct{}{}
+			go func(index int, host string) {
+				defer wg.Done()
+				defer func() { <-semaphore }()
+				groupResults[index] = s.scanHost(ctx, host, ports)
+			}(i, host)
 		}
+		wg.Wait()
+
+		for _, result := range groupResults {
+			if result.Alive {
+				aliveCount++
+			}
+		}
+		hostsScanned += len(group.Hosts)
+		results = append(results, groupResults...)
 	}
 
 	return NetworkScanResult{
-		Network:      request.CIDR,
-		HostsScanned: len(hosts),
+		Targets:      request.Targets,
+		HostsScanned: hostsScanned,
 		AliveCount:   aliveCount,
 		Results:      results,
 	}, nil

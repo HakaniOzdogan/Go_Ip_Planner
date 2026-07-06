@@ -1,7 +1,7 @@
 import type { PortCheckResult } from './portCheck'
 
 export type NetworkScanRequest = {
-  cidr: string
+  targets: string
   ports?: number[]
 }
 
@@ -14,7 +14,7 @@ export type NetworkHostResult = {
 }
 
 export type NetworkScanResult = {
-  network: string
+  targets: string
   hostsScanned: number
   aliveCount: number
   results: NetworkHostResult[]

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"go-ip-calculator/backend/internal/domain/subnet"
@@ -79,7 +80,9 @@ func messageForCode(code string) string {
 	case "INVALID_HOST":
 		return "Enter a valid IPv4 address or hostname."
 	case "NETWORK_TOO_LARGE":
-		return "Network scans are limited to /24 (254 hosts) or smaller."
+		return fmt.Sprintf("Combined scan targets exceed the %d address limit.", subnet.MaxScanHosts)
+	case "INVALID_TARGET":
+		return "Enter a valid IP, CIDR block, or range (e.g. 192.168.1.0/24, 192.168.1.1-254, 10.0.0.1-10.0.0.50)."
 	default:
 		return "Request is invalid."
 	}

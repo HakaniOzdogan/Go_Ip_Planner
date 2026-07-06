@@ -7,6 +7,9 @@ import (
 	"go-ip-calculator/backend/internal/service"
 )
 
+// Dependencies wires the concrete services a Router call out to. Handlers
+// never construct services themselves, so main.go stays the only place that
+// decides what a request handler actually talks to (real DB vs. a test double).
 type Dependencies struct {
 	CalculationService *service.CalculationService
 	PlanningService    *service.PlanningService
@@ -15,6 +18,9 @@ type Dependencies struct {
 	AllowedOrigins     []string
 }
 
+// Router is a single http.Handler that dispatches by path/method itself,
+// instead of pulling in a routing library — the endpoint set is small and
+// fixed, so a chain of string comparisons in ServeHTTP is enough.
 type Router struct {
 	deps Dependencies
 }
@@ -24,16 +30,25 @@ func NewRouter(deps Dependencies) http.Handler {
 	return router.withMiddleware()
 }
 
+// withMiddleware wraps ServeHTTP so panics in any handler are recovered
+// before the process crashes, and every response gets CORS headers applied
+// even for endpoints added later — middleware order matters: recover is
+// outermost so it also catches anything corsMiddleware itself might panic on.
 func (r *Router) withMiddleware() http.Handler {
 	return recoverMiddleware(corsMiddleware(r.deps.AllowedOrigins, http.HandlerFunc(r.ServeHTTP)))
 }
 
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	// Trailing slashes are normalized away so "/api/v1/port-scan" and
+	// "/api/v1/port-scan/" resolve to the same route.
 	path := strings.TrimSuffix(req.URL.Path, "/")
 	if path == "" {
 		path = "/"
 	}
 
+	// Browsers send a CORS preflight OPTIONS request before the real one;
+	// it carries no body and just needs a 204 so the browser proceeds with
+	// the actual GET/POST.
 	if req.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -44,6 +59,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Same path, two verbs: POST creates a calculation, GET lists them.
 	if path == "/api/v1/ip-calculations" {
 		switch req.Method {
 		case http.MethodPost:
@@ -56,6 +72,8 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Everything under .../ip-calculations/{id}(/export) is handled by one
+	// function that inspects the remaining path segments itself.
 	if strings.HasPrefix(path, "/api/v1/ip-calculations/") {
 		r.calculationByID(w, req, strings.TrimPrefix(path, "/api/v1/ip-calculations/"))
 		return
@@ -81,6 +99,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Network Scanner panel: expands a CIDR into hosts and probes each one.
 	if path == "/api/v1/network-scan" && req.Method == http.MethodPost {
 		r.scanNetwork(w, req)
 		return
