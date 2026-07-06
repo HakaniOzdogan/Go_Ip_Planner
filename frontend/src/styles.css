@@ -1066,6 +1066,66 @@ button:disabled {
   font-weight: 700;
 }
 
+.field-hint {
+  margin: -4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.check-row.inline {
+  margin-bottom: 0;
+}
+
+.network-scan-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.network-scan-count {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.network-scan-count strong {
+  color: var(--green);
+}
+
+.network-scan-table {
+  margin-top: 14px;
+}
+
+.network-scan-host {
+  font-weight: 700;
+}
+
+.host-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.host-status.alive {
+  color: var(--green);
+}
+
+.host-status.dead {
+  color: var(--muted);
+}
+
+.response-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
 @media (max-width: 1240px) {
   .main-grid,
   .tool-layout {

@@ -78,6 +78,8 @@ func messageForCode(code string) string {
 		return "Too many ports requested in a single scan."
 	case "INVALID_HOST":
 		return "Enter a valid IPv4 address or hostname."
+	case "NETWORK_TOO_LARGE":
+		return "Network scans are limited to /24 (254 hosts) or smaller."
 	default:
 		return "Request is invalid."
 	}

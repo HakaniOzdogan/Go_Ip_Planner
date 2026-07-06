@@ -11,6 +11,7 @@ type Dependencies struct {
 	CalculationService *service.CalculationService
 	PlanningService    *service.PlanningService
 	PortCheckService   *service.PortCheckService
+	NetworkScanService *service.NetworkScanService
 	AllowedOrigins     []string
 }
 
@@ -77,6 +78,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	if path == "/api/v1/port-scan" && req.Method == http.MethodPost {
 		r.scanPorts(w, req)
+		return
+	}
+
+	if path == "/api/v1/network-scan" && req.Method == http.MethodPost {
+		r.scanNetwork(w, req)
 		return
 	}
 

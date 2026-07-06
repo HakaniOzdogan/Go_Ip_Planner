@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Activity, GitCompare, History, Network, Plug, ServerCog } from '@lucide/vue'
+import { Activity, GitCompare, History, Network, Plug, Radar, ServerCog } from '@lucide/vue'
 import CalculatorForm from './components/CalculatorForm.vue'
 import ResultSummary from './components/ResultSummary.vue'
 import SubnetTable from './components/SubnetTable.vue'
@@ -13,6 +13,7 @@ import PortCheckerInfo from './components/PortCheckerInfo.vue'
 import CommonPortsReference from './components/CommonPortsReference.vue'
 import ComparePlans from './components/ComparePlans.vue'
 import ExportActions from './components/ExportActions.vue'
+import NetworkScanner from './components/NetworkScanner.vue'
 import {
   calculateIp,
   getCalculation,
@@ -36,7 +37,7 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-const activeTab = ref<'calculator' | 'port-checker'>('calculator')
+const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner'>('calculator')
 
 const subnets = computed(() => result.value?.result.subnets ?? [])
 const selectedSubnet = computed(() => {
@@ -178,6 +179,15 @@ onMounted(async () => {
           <Plug :size="16" />
           <span>Port Checker</span>
         </button>
+        <button
+          type="button"
+          class="tab-button"
+          :class="{ active: activeTab === 'network-scanner' }"
+          @click="activeTab = 'network-scanner'"
+        >
+          <Radar :size="16" />
+          <span>Network Scanner</span>
+        </button>
       </nav>
 
       <div v-if="activeTab === 'calculator'" class="main-grid">
@@ -276,6 +286,14 @@ onMounted(async () => {
         </div>
 
         <CommonPortsReference />
+      </section>
+
+      <section v-if="activeTab === 'network-scanner'" class="tool-section">
+        <div class="section-heading">
+          <p class="eyebrow">Network Tools</p>
+          <h2>Network Scanner</h2>
+        </div>
+        <NetworkScanner />
       </section>
     </section>
   </main>

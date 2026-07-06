@@ -11,6 +11,7 @@ var (
 	ErrUnsupportedIPVersion = errors.New("unsupported ip version")
 	ErrInvalidRequiredHosts = errors.New("required hosts must be greater than zero")
 	ErrBaseNetworkTooSmall  = errors.New("suggested subnet does not fit base network")
+	ErrNetworkTooLarge      = errors.New("network is too large to scan")
 )
 
 type CodeError struct {

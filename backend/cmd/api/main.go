@@ -27,11 +27,13 @@ func main() {
 	calculationService := service.NewCalculationService(repo, cfg.MaxSubnetResults, cfg.CalculationHistoryEnabled)
 	planningService := service.NewPlanningService(cfg.MaxSubnetResults)
 	portCheckService := service.NewPortCheckService()
+	networkScanService := service.NewNetworkScanService(portCheckService)
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		CalculationService: calculationService,
 		PlanningService:    planningService,
 		PortCheckService:   portCheckService,
+		NetworkScanService: networkScanService,
 		AllowedOrigins:     cfg.CORSAllowedOrigins,
 	})
 
