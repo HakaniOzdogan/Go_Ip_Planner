@@ -135,6 +135,17 @@ function submit() {
         result.value!.aliveCount = event.alive
         progress.value = { scanned: event.scanned, total: event.total }
       },
+      onUpdate(event) {
+        // A host already reported as dead just resolved via ARP — fix that
+        // row in place rather than appending a duplicate.
+        const index = result.value!.results.findIndex((host) => host.host === event.host.host)
+        if (index !== -1) {
+          result.value!.results[index] = event.host
+        } else {
+          result.value!.results.push(event.host)
+        }
+        result.value!.aliveCount = event.alive
+      },
       onDone(final) {
         result.value = final
         progress.value = null

@@ -24,6 +24,7 @@ export async function scanNetwork(input: NetworkScanRequest): Promise<NetworkSca
 
 export type NetworkScanStreamHandlers = {
   onHost?: (event: Extract<ScanEvent, { type: 'host' }>) => void
+  onUpdate?: (event: Extract<ScanEvent, { type: 'update' }>) => void
   onDone?: (result: NetworkScanResult) => void
   onError?: (message: string) => void
 }
@@ -46,6 +47,8 @@ export function streamNetworkScan(input: NetworkScanRequest, handlers: NetworkSc
     const event: ScanEvent = JSON.parse(message.data)
     if (event.type === 'host') {
       handlers.onHost?.(event)
+    } else if (event.type === 'update') {
+      handlers.onUpdate?.(event)
     } else if (event.type === 'done') {
       handlers.onDone?.(event.result)
       source.close()

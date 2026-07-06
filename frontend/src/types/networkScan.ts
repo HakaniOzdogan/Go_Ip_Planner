@@ -25,5 +25,8 @@ export type NetworkScanResult = {
 
 export type ScanEvent =
   | { type: 'host'; host: NetworkHostResult; scanned: number; total: number; alive: number }
+  // Corrects a host already reported as dead — its MAC resolved via ARP just
+  // after the original probe gave up. Replace the existing row, don't append.
+  | { type: 'update'; host: NetworkHostResult; scanned: number; total: number; alive: number }
   | { type: 'done'; result: NetworkScanResult }
   | { type: 'error'; code: string; message: string }

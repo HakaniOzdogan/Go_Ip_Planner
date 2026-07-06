@@ -15,6 +15,12 @@ import (
 const (
 	probeDialTimeout       = 300 * time.Millisecond
 	networkScanConcurrency = 50
+	// arpRecheckDelay is how long a group waits, after its probes finish,
+	// before re-reading the ARP table. Our own TCP/ping probes are often
+	// what triggers the OS to resolve a host's MAC in the first place, and
+	// that resolution can land just after the probe itself already timed
+	// out — this gives it a moment to arrive instead of losing the host.
+	arpRecheckDelay = 200 * time.Millisecond
 )
 
 // liveProbePorts are checked to decide whether a host is reachable at all,
@@ -53,11 +59,13 @@ type NetworkScanResult struct {
 	Results      []NetworkHostResult `json:"results"`
 }
 
-// ScanEvent is one message in a ScanNetworkStream: either a single host that
-// just finished (with a running total attached, so the caller doesn't have
-// to keep its own counters) or the terminal "done"/"error" event.
+// ScanEvent is one message in a ScanNetworkStream: a single host that just
+// finished, a correction for one reported dead that turned out to be alive
+// (see arpRecheckDelay), or the terminal "done"/"error" event. Both "host"
+// and "update" carry a running total, so the caller doesn't have to keep
+// its own counters.
 type ScanEvent struct {
-	Type    string             `json:"type"` // "host" | "done" | "error"
+	Type    string             `json:"type"` // "host" | "update" | "done" | "error"
 	Host    *NetworkHostResult `json:"host,omitempty"`
 	Scanned int                `json:"scanned,omitempty"`
 	Total   int                `json:"total,omitempty"`
@@ -156,6 +164,8 @@ func (s *NetworkScanService) scan(ctx context.Context, request NetworkScanReques
 		}
 		wg.Wait()
 
+		s.recheckDeadHosts(ctx, groupResults, ports, total, &mu, &scanned, &aliveCount, events)
+
 		results = append(results, groupResults...)
 	}
 
@@ -180,11 +190,21 @@ func (s *NetworkScanService) scanHost(ctx context.Context, host string, ports []
 	// this host recently, which is as strong a liveness signal as it gets —
 	// and far cheaper than a network round trip, so it's checked first.
 	mac, hasARPEntry := arpTable[host]
-	alive := hasARPEntry || s.probeAlive(ctx, host)
-	if !alive {
-		return NetworkHostResult{Host: host, Alive: false}
+	if hasARPEntry {
+		return s.buildAliveResult(ctx, host, ports, mac, start)
 	}
 
+	if !s.probeAlive(ctx, host) {
+		return NetworkHostResult{Host: host, Alive: false}
+	}
+	return s.buildAliveResult(ctx, host, ports, "", start)
+}
+
+// buildAliveResult fills in everything else once a host is already known to
+// be alive — shared by scanHost (first pass) and recheckDeadHosts (the
+// delayed ARP-based correction pass), so both paths enrich a result exactly
+// the same way.
+func (s *NetworkScanService) buildAliveResult(ctx context.Context, host string, ports []int, mac string, start time.Time) NetworkHostResult {
 	result := NetworkHostResult{
 		Host:           host,
 		Alive:          true,
@@ -195,7 +215,7 @@ func (s *NetworkScanService) scanHost(ctx context.Context, host string, ports []
 		result.Hostname = strings.TrimSuffix(names[0], ".")
 	}
 
-	if hasARPEntry {
+	if mac != "" {
 		result.Mac = mac
 		result.Vendor = vendorForMAC(mac)
 	}
@@ -210,6 +230,65 @@ func (s *NetworkScanService) scanHost(ctx context.Context, host string, ports []
 	result.DeviceType = guessDeviceType(result.Hostname, result.Vendor, result.Ports)
 
 	return result
+}
+
+// recheckDeadHosts gives ARP one more chance to catch up before a group's
+// results are considered final: our own probes against a dead-looking host
+// are frequently what triggers its MAC to resolve in the first place, and
+// that can land just after probeAlive already gave up. Any host upgraded
+// here is corrected in place in groupResults and, for a streaming scan,
+// reported again as an "update" event so a client that already rendered it
+// as dead can fix the row instead of it staying wrong for the rest of the
+// scan.
+func (s *NetworkScanService) recheckDeadHosts(
+	ctx context.Context,
+	groupResults []NetworkHostResult,
+	ports []int,
+	total int,
+	mu *sync.Mutex,
+	scanned *int,
+	aliveCount *int,
+	events chan<- ScanEvent,
+) {
+	hasDeadHost := false
+	for _, r := range groupResults {
+		if !r.Alive {
+			hasDeadHost = true
+			break
+		}
+	}
+	if !hasDeadHost {
+		return
+	}
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(arpRecheckDelay):
+	}
+
+	freshARP := loadARPTable()
+	for i, r := range groupResults {
+		if r.Alive {
+			continue
+		}
+		mac, ok := freshARP[r.Host]
+		if !ok {
+			continue
+		}
+
+		upgraded := s.buildAliveResult(ctx, r.Host, ports, mac, time.Now())
+		groupResults[i] = upgraded
+
+		mu.Lock()
+		*aliveCount++
+		snapshotScanned, snapshotAlive := *scanned, *aliveCount
+		mu.Unlock()
+
+		if events != nil {
+			events <- ScanEvent{Type: "update", Host: &upgraded, Scanned: snapshotScanned, Total: total, Alive: snapshotAlive}
+		}
+	}
 }
 
 // probeAlive treats both a successful connection and an actively refused one
