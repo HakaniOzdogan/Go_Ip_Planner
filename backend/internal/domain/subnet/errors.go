@@ -12,6 +12,7 @@ var (
 	ErrInvalidRequiredHosts = errors.New("required hosts must be greater than zero")
 	ErrBaseNetworkTooSmall  = errors.New("suggested subnet does not fit base network")
 	ErrNetworkTooLarge      = errors.New("network is too large to scan")
+	ErrInvalidTarget        = errors.New("invalid scan target")
 )
 
 type CodeError struct {

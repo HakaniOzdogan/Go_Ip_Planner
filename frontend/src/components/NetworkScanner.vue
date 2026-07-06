@@ -5,7 +5,7 @@ import { scanNetwork, NetworkScanApiError } from '../services/networkScanApi'
 import { commonPorts } from '../data/commonPorts'
 import type { NetworkHostResult, NetworkScanResult } from '../types/networkScan'
 
-const cidr = ref('192.168.1.0/24')
+const targets = ref('192.168.1.0/24')
 const includePorts = ref(false)
 const showOnlyAlive = ref(true)
 const loading = ref(false)
@@ -23,7 +23,7 @@ async function submit() {
   result.value = null
   try {
     result.value = await scanNetwork({
-      cidr: cidr.value.trim(),
+      targets: targets.value.trim(),
       ports: includePorts.value ? commonPorts.map((p) => p.port) : undefined,
     })
   } catch (err) {
@@ -47,8 +47,12 @@ function openPortCount(host: NetworkHostResult): number {
 
     <form @submit.prevent="submit">
       <label class="field">
-        <span>Network (CIDR)</span>
-        <input v-model="cidr" autocomplete="off" placeholder="192.168.1.0/24" />
+        <span>Targets</span>
+        <input
+          v-model="targets"
+          autocomplete="off"
+          placeholder="192.168.1.0/24, 172.19.128.1-172.19.143.254, 10.0.0.1-254"
+        />
       </label>
 
       <label class="check-row">
@@ -56,11 +60,18 @@ function openPortCount(host: NetworkHostResult): number {
         <span>Also scan common ports (slower)</span>
       </label>
 
-      <button class="primary-button full-width" type="submit" :disabled="!cidr.trim() || loading">
+      <button class="primary-button full-width" type="submit" :disabled="!targets.trim() || loading">
         <Radar :size="16" />
         <span>{{ loading ? 'Scanning' : 'Scan Network' }}</span>
       </button>
-      <p class="field-hint">Limited to /24 (254 hosts) or smaller networks.</p>
+      <div v-if="loading" class="progress-bar" role="status" aria-label="Scanning in progress">
+        <div class="progress-bar-fill"></div>
+      </div>
+      <p class="field-hint">
+        Comma-separate multiple targets. CIDR ("a.b.c.d/n"), full range ("a.b.c.d-e.f.g.h") or
+        last-octet shorthand ("a.b.c.1-254") — up to 8192 addresses combined. Ranges are scanned
+        one at a time, in the order listed.
+      </p>
     </form>
 
     <p v-if="error" class="inline-error">{{ error }}</p>
