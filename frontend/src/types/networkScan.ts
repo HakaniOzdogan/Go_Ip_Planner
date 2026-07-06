@@ -10,6 +10,9 @@ export type NetworkHostResult = {
   alive: boolean
   hostname?: string
   responseTimeMs?: number
+  mac?: string
+  vendor?: string
+  deviceType?: string
   ports?: PortCheckResult[]
 }
 

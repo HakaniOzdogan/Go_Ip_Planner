@@ -34,7 +34,16 @@ type NetworkHostResult struct {
 	Alive          bool              `json:"alive"`
 	Hostname       string            `json:"hostname,omitempty"`
 	ResponseTimeMs int64             `json:"responseTimeMs,omitempty"`
-	Ports          []PortCheckResult `json:"ports,omitempty"`
+	// Mac and Vendor are only ever populated for hosts on the same local
+	// network segment as this machine — ARP (which is how these are looked
+	// up) is a Layer 2 protocol, so a remote/different-subnet host's MAC is
+	// never visible here regardless of how the scan is run.
+	Mac    string            `json:"mac,omitempty"`
+	Vendor string            `json:"vendor,omitempty"`
+	// DeviceType is a best-effort guess (vendor/hostname/open-port hints),
+	// never a verified fact — see guessDeviceType.
+	DeviceType string            `json:"deviceType,omitempty"`
+	Ports      []PortCheckResult `json:"ports,omitempty"`
 }
 
 type NetworkScanResult struct {
@@ -103,6 +112,11 @@ func (s *NetworkScanService) scan(ctx context.Context, request NetworkScanReques
 		total += len(group.Hosts)
 	}
 
+	// Loaded once per scan (not per host) since it shells out to the OS —
+	// looking it up per host would mean running "arp -a" hundreds of times
+	// for a /24.
+	arpTable := loadARPTable()
+
 	var results []NetworkHostResult
 	var mu sync.Mutex
 	scanned := 0
@@ -124,7 +138,7 @@ func (s *NetworkScanService) scan(ctx context.Context, request NetworkScanReques
 				defer wg.Done()
 				defer func() { <-semaphore }()
 
-				result := s.scanHost(ctx, host, ports)
+				result := s.scanHost(ctx, host, ports, arpTable)
 				groupResults[index] = result
 
 				mu.Lock()
@@ -159,9 +173,14 @@ func (s *NetworkScanService) scan(ctx context.Context, request NetworkScanReques
 	return final, nil
 }
 
-func (s *NetworkScanService) scanHost(ctx context.Context, host string, ports []int) NetworkHostResult {
+func (s *NetworkScanService) scanHost(ctx context.Context, host string, ports []int, arpTable map[string]string) NetworkHostResult {
 	start := time.Now()
-	alive := s.probeAlive(ctx, host)
+
+	// A cached ARP entry means the OS already exchanged Layer 2 frames with
+	// this host recently, which is as strong a liveness signal as it gets —
+	// and far cheaper than a network round trip, so it's checked first.
+	mac, hasARPEntry := arpTable[host]
+	alive := hasARPEntry || s.probeAlive(ctx, host)
 	if !alive {
 		return NetworkHostResult{Host: host, Alive: false}
 	}
@@ -176,6 +195,11 @@ func (s *NetworkScanService) scanHost(ctx context.Context, host string, ports []
 		result.Hostname = strings.TrimSuffix(names[0], ".")
 	}
 
+	if hasARPEntry {
+		result.Mac = mac
+		result.Vendor = vendorForMAC(mac)
+	}
+
 	if len(ports) > 0 {
 		scan, err := s.portCheck.ScanPorts(ctx, PortScanRequest{Host: host, Ports: ports})
 		if err == nil {
@@ -183,11 +207,16 @@ func (s *NetworkScanService) scanHost(ctx context.Context, host string, ports []
 		}
 	}
 
+	result.DeviceType = guessDeviceType(result.Hostname, result.Vendor, result.Ports)
+
 	return result
 }
 
 // probeAlive treats both a successful connection and an actively refused one
 // as signs of life, since a refusal still means something answered on that IP.
+// A host that answers none of the probe ports isn't necessarily down — most
+// desktop OSes firewall off inbound connections to exactly these ports by
+// default — so an ICMP ping is tried as a last resort before giving up.
 func (s *NetworkScanService) probeAlive(ctx context.Context, host string) bool {
 	dialer := net.Dialer{Timeout: probeDialTimeout}
 	for _, port := range liveProbePorts {
@@ -200,5 +229,5 @@ func (s *NetworkScanService) probeAlive(ctx context.Context, host string) bool {
 			return true
 		}
 	}
-	return false
+	return pingHost(ctx, host)
 }
