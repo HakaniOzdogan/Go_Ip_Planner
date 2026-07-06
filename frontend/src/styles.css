@@ -346,6 +346,19 @@ button:disabled {
   font-weight: 800;
 }
 
+.danger-button {
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid #efb3b9;
+  background: var(--red-soft);
+  color: var(--red);
+  font-weight: 800;
+}
+
+.danger-button:hover {
+  transform: translateY(-1px);
+}
+
 .icon-button,
 .copy-button {
   width: 38px;
@@ -630,6 +643,91 @@ button:disabled {
 
 .subnet-table tbody tr {
   cursor: pointer;
+}
+
+th.sortable-th {
+  cursor: pointer;
+  user-select: none;
+}
+
+.sortable-th-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+th.sortable-th:hover {
+  color: var(--ink);
+}
+
+.sort-icon {
+  color: var(--green);
+}
+
+.expand-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.expand-toggle:hover {
+  color: var(--green);
+}
+
+.subnet-table tbody tr.expanded-row {
+  cursor: default;
+}
+
+.subnet-table tbody tr.expanded-row:hover {
+  background: var(--surface-subtle);
+}
+
+.expanded-row td {
+  background: var(--surface-subtle);
+  padding: 12px 10px;
+  cursor: default;
+}
+
+.expanded-row .port-scan-grid {
+  margin-top: 0;
+}
+
+.device-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.device-vendor-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.device-type-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.device-mac {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .subnet-table tbody tr:hover,
@@ -921,6 +1019,15 @@ button:disabled {
 .network-scanner form {
   display: grid;
   gap: 12px;
+}
+
+.network-scanner .button-row .primary-button.full-width {
+  width: auto;
+  flex: 1;
+}
+
+.network-scanner .button-row .danger-button {
+  flex: 1;
 }
 
 .port-result {
