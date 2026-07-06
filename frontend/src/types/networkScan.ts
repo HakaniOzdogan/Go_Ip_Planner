@@ -19,3 +19,8 @@ export type NetworkScanResult = {
   aliveCount: number
   results: NetworkHostResult[]
 }
+
+export type ScanEvent =
+  | { type: 'host'; host: NetworkHostResult; scanned: number; total: number; alive: number }
+  | { type: 'done'; result: NetworkScanResult }
+  | { type: 'error'; code: string; message: string }
