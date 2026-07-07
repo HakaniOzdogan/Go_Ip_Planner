@@ -29,14 +29,16 @@ func main() {
 	portCheckService := service.NewPortCheckService()
 	networkScanService := service.NewNetworkScanService(portCheckService)
 	sslCheckService := service.NewSslCheckService()
+	packetCaptureService := service.NewPacketCaptureService()
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
-		CalculationService: calculationService,
-		PlanningService:    planningService,
-		PortCheckService:   portCheckService,
-		NetworkScanService: networkScanService,
-		SslCheckService:    sslCheckService,
-		AllowedOrigins:     cfg.CORSAllowedOrigins,
+		CalculationService:   calculationService,
+		PlanningService:      planningService,
+		PortCheckService:     portCheckService,
+		NetworkScanService:   networkScanService,
+		SslCheckService:      sslCheckService,
+		PacketCaptureService: packetCaptureService,
+		AllowedOrigins:       cfg.CORSAllowedOrigins,
 	})
 
 	log.Printf("api listening on :%s", cfg.HTTPPort)

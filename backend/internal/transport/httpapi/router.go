@@ -11,12 +11,13 @@ import (
 // never construct services themselves, so main.go stays the only place that
 // decides what a request handler actually talks to (real DB vs. a test double).
 type Dependencies struct {
-	CalculationService *service.CalculationService
-	PlanningService    *service.PlanningService
-	PortCheckService   *service.PortCheckService
-	NetworkScanService *service.NetworkScanService
-	SslCheckService    *service.SslCheckService
-	AllowedOrigins     []string
+	CalculationService   *service.CalculationService
+	PlanningService      *service.PlanningService
+	PortCheckService     *service.PortCheckService
+	NetworkScanService   *service.NetworkScanService
+	SslCheckService      *service.SslCheckService
+	PacketCaptureService *service.PacketCaptureService
+	AllowedOrigins       []string
 }
 
 // Router is a single http.Handler that dispatches by path/method itself,
@@ -115,6 +116,26 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	if path == "/api/v1/ssl-check" && req.Method == http.MethodPost {
 		r.checkSsl(w, req)
+		return
+	}
+
+	if path == "/api/v1/packet-capture/interfaces" && req.Method == http.MethodGet {
+		r.listCaptureInterfaces(w, req)
+		return
+	}
+
+	// Wireshark-style start screen: a background stream of per-interface
+	// packet-rate samples so the interface list can show a live/idle
+	// indicator before the user has picked one to actually capture on.
+	if path == "/api/v1/packet-capture/activity" && req.Method == http.MethodGet {
+		r.streamCaptureActivity(w, req)
+		return
+	}
+
+	// Packet Capture panel: same SSE pattern as Network Scanner's stream —
+	// GET + query params because EventSource can't send a POST body.
+	if path == "/api/v1/packet-capture/stream" && req.Method == http.MethodGet {
+		r.streamPacketCapture(w, req)
 		return
 	}
 

@@ -245,6 +245,89 @@ func (r *Router) checkSsl(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+func (r *Router) listCaptureInterfaces(w http.ResponseWriter, req *http.Request) {
+	interfaces, err := r.deps.PacketCaptureService.ListInterfaces()
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, interfaces)
+}
+
+// streamCaptureActivity mirrors streamNetworkScan's SSE shape, but pushes one
+// event per second (all interfaces' rates at once) instead of one per host.
+func (r *Router) streamCaptureActivity(w http.ResponseWriter, req *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "Streaming responses are not supported.", nil)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	events := make(chan service.ActivityEvent, 8)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.deps.PacketCaptureService.StreamInterfaceActivity(req.Context(), events)
+		close(events)
+	}()
+
+	for event := range events {
+		writeSSEEvent(w, event)
+		flusher.Flush()
+	}
+
+	if err := <-done; err != nil {
+		apiErr := apiErrorFromErr(err)
+		writeSSEEvent(w, service.ActivityEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
+		flusher.Flush()
+	}
+}
+
+// streamPacketCapture mirrors streamNetworkScan's SSE shape exactly — one
+// event per packet instead of per host, same reasoning for GET+query params.
+func (r *Router) streamPacketCapture(w http.ResponseWriter, req *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "Streaming responses are not supported.", nil)
+		return
+	}
+
+	query := req.URL.Query()
+	input := service.PacketCaptureRequest{
+		Interface: query.Get("interface"),
+		Filter:    query.Get("filter"),
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	events := make(chan service.CaptureEvent, 64)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.deps.PacketCaptureService.StartCaptureStream(req.Context(), input, events)
+		close(events)
+	}()
+
+	for event := range events {
+		writeSSEEvent(w, event)
+		flusher.Flush()
+	}
+
+	if err := <-done; err != nil {
+		apiErr := apiErrorFromErr(err)
+		writeSSEEvent(w, service.CaptureEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
+		flusher.Flush()
+	}
+}
+
 func intQuery(req *http.Request, key string, fallback int) int {
 	value := strings.TrimSpace(req.URL.Query().Get(key))
 	if value == "" {

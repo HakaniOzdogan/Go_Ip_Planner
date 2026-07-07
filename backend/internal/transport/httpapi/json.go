@@ -108,6 +108,14 @@ func messageForCode(code string) string {
 		return "Enter a valid IP, CIDR block, or range (e.g. 192.168.1.0/24, 192.168.1.1-254, 10.0.0.1-10.0.0.50)."
 	case "TLS_CONNECTION_FAILED":
 		return "Could not establish a TLS connection to this host and port."
+	case "CAPTURE_UNAVAILABLE":
+		return "Could not list network interfaces — is Npcap installed?"
+	case "INVALID_INTERFACE":
+		return "Select a network interface to capture on."
+	case "CAPTURE_FAILED":
+		return "Could not open this interface for capture — check that it's still connected, or try running the backend as Administrator."
+	case "INVALID_FILTER":
+		return "Invalid capture filter syntax."
 	default:
 		return "Request is invalid."
 	}

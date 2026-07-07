@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Activity, GitCompare, History, Lock, Network, Plug, Radar, ServerCog } from '@lucide/vue'
+import { Activity, GitCompare, History, Lock, Network, Plug, Radar, Radio, ServerCog } from '@lucide/vue'
 import CalculatorForm from './components/CalculatorForm.vue'
 import ResultSummary from './components/ResultSummary.vue'
 import SubnetTable from './components/SubnetTable.vue'
@@ -17,6 +17,8 @@ import NetworkScanner from './components/NetworkScanner.vue'
 import NetworkScannerInfo from './components/NetworkScannerInfo.vue'
 import SslChecker from './components/SslChecker.vue'
 import SslCheckerInfo from './components/SslCheckerInfo.vue'
+import PacketCapture from './components/PacketCapture.vue'
+import PacketCaptureInfo from './components/PacketCaptureInfo.vue'
 import {
   calculateIp,
   getCalculation,
@@ -40,7 +42,7 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker'>('calculator')
+const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'packet-capture'>('calculator')
 
 const subnets = computed(() => result.value?.result.subnets ?? [])
 const selectedSubnet = computed(() => {
@@ -200,6 +202,15 @@ onMounted(async () => {
           <Lock :size="16" />
           <span>SSL Checker</span>
         </button>
+        <button
+          type="button"
+          class="tab-button"
+          :class="{ active: activeTab === 'packet-capture' }"
+          @click="activeTab = 'packet-capture'"
+        >
+          <Radio :size="16" />
+          <span>Packet Capture</span>
+        </button>
       </nav>
 
       <div v-if="activeTab === 'calculator'" class="main-grid">
@@ -323,6 +334,19 @@ onMounted(async () => {
             <SslCheckerInfo />
           </aside>
           <SslChecker />
+        </div>
+      </section>
+
+      <section v-if="activeTab === 'packet-capture'" class="tool-section">
+        <div class="section-heading">
+          <p class="eyebrow">Network Tools</p>
+          <h2>Packet Capture</h2>
+        </div>
+        <div class="tool-layout">
+          <aside class="tool-sidebar">
+            <PacketCaptureInfo />
+          </aside>
+          <PacketCapture />
         </div>
       </section>
     </section>
