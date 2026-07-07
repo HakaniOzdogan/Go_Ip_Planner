@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { ref } from 'vue'
 import { CircleCheck, CircleX, Download, Lock, ShieldAlert } from '@lucide/vue'
 import { checkSsl, SslCheckApiError } from '../services/sslCheckApi'
 import { downloadBlob } from '../utils/download'
@@ -36,11 +36,6 @@ function chainLabel(index: number, total: number): string {
 function downloadCert(cert: SslCertificateInfo, index: number) {
   downloadBlob(`certificate-${index + 1}.pem`, cert.pem, 'application/x-pem-file')
 }
-
-onMounted(() => {
-  host.value = 'google.com'
-  submit()
-})
 </script>
 
 <template>
