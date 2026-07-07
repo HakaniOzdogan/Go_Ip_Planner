@@ -40,7 +40,7 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker'>('calculator')
+const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker'>('ssl-checker')
 
 const subnets = computed(() => result.value?.result.subnets ?? [])
 const selectedSubnet = computed(() => {

@@ -2,9 +2,14 @@ package service
 
 import (
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -42,6 +47,24 @@ type SslCertificateInfo struct {
 	KeyBits            int      `json:"keyBits,omitempty"`
 	Sans               []string `json:"sans,omitempty"`
 	IsCA               bool     `json:"isCA"`
+	// Fingerprints identify this exact certificate (a hash of its raw DER
+	// bytes) — unrelated to SignatureAlgorithm, which is about how the CA
+	// signed it. SHA-256 is the one worth trusting; SHA-1 and MD5 are
+	// included only because older tooling still displays them for
+	// cross-checking against a certificate you already have on hand.
+	FingerprintSha256 string `json:"fingerprintSha256"`
+	FingerprintSha1   string `json:"fingerprintSha1"`
+	FingerprintMd5    string `json:"fingerprintMd5"`
+	// Pem is the certificate re-encoded in the standard
+	// "-----BEGIN CERTIFICATE-----" text format, so the frontend can offer
+	// it as a downloadable file without a separate backend round trip.
+	Pem string `json:"pem"`
+	// Verified is per-certificate, distinct from the connection-wide
+	// ChainTrusted: it answers "was *this specific link* in the chain
+	// cryptographically signed by whatever comes after it", regardless of
+	// whether the chain as a whole reached a root this system trusts.
+	Verified           bool   `json:"verified"`
+	VerificationDetail string `json:"verificationDetail"`
 }
 
 type SslCheckResult struct {
@@ -135,12 +158,12 @@ func (s *SslCheckService) CheckCertificate(ctx context.Context, request SslCheck
 		// chains[0] is the resolved chain including the root CA, even
 		// though the server itself never sent it — that root only exists
 		// in our local trust store.
-		result.Chain = certInfoChain(chains[0])
+		result.Chain = verifiedCertInfoChain(chains[0])
 	} else {
 		if verifyErr != nil {
 			result.ChainError = verifyErr.Error()
 		}
-		result.Chain = certInfoChain(state.PeerCertificates)
+		result.Chain = unverifiedCertInfoChain(state.PeerCertificates)
 	}
 
 	result.Warnings = buildWarnings(result)
@@ -148,11 +171,62 @@ func (s *SslCheckService) CheckCertificate(ctx context.Context, request SslCheck
 	return result, nil
 }
 
-func certInfoChain(certs []*x509.Certificate) []SslCertificateInfo {
+// verifiedCertInfoChain is used once Verify() has already confirmed every
+// signature in the chain resolves to a root this system trusts — that check
+// covers every link at once, so each certificate here is provably valid.
+func verifiedCertInfoChain(certs []*x509.Certificate) []SslCertificateInfo {
 	infos := make([]SslCertificateInfo, 0, len(certs))
 	for _, cert := range certs {
-		infos = append(infos, certInfo(cert))
+		info := certInfo(cert)
+		info.Verified = true
+		info.VerificationDetail = "Signature verified — this certificate is part of a chain that resolves to a root already trusted by this system."
+		infos = append(infos, info)
 	}
+	return infos
+}
+
+// unverifiedCertInfoChain runs when the chain didn't resolve to a trusted
+// root. Rather than mark every certificate red for the same reason, each
+// link's own signature is checked individually against whatever the server
+// presented as its issuer — this pinpoints exactly which link is broken
+// (or shows that every link is fine and only the root is untrusted).
+func unverifiedCertInfoChain(certs []*x509.Certificate) []SslCertificateInfo {
+	infos := make([]SslCertificateInfo, 0, len(certs))
+	now := time.Now()
+
+	for i, cert := range certs {
+		info := certInfo(cert)
+
+		switch {
+		case now.Before(cert.NotBefore) || now.After(cert.NotAfter):
+			info.VerificationDetail = "Not currently valid — outside this certificate's own validity window."
+		case i+1 < len(certs):
+			if err := cert.CheckSignatureFrom(certs[i+1]); err == nil {
+				info.Verified = true
+				info.VerificationDetail = "Signature verified against the next certificate in the chain — this link is fine on its own."
+			} else {
+				info.VerificationDetail = "Signature does not verify against the certificate presented as its issuer."
+			}
+		case cert.Issuer.String() == cert.Subject.String():
+			// CheckSignatureFrom also enforces CA constraints (IsCA + key
+			// usage), not just the raw signature bytes — a self-signed leaf
+			// cert (common for test/dev certs) fails it for that reason,
+			// which is a different problem than a broken signature and
+			// deserves its own message instead of a misleading one.
+			if !cert.IsCA {
+				info.VerificationDetail = "Self-signed, but not marked as a certificate authority — this system won't treat it as a trust root regardless of its signature."
+			} else if err := cert.CheckSignatureFrom(cert); err == nil {
+				info.VerificationDetail = "Self-signed and internally consistent, but this system does not have it in its trust store."
+			} else {
+				info.VerificationDetail = "Self-signed, but its own signature does not verify."
+			}
+		default:
+			info.VerificationDetail = "No issuing certificate was available to check this signature against — the server didn't send one and it couldn't be resolved locally."
+		}
+
+		infos = append(infos, info)
+	}
+
 	return infos
 }
 
@@ -174,7 +248,30 @@ func certInfo(cert *x509.Certificate) SslCertificateInfo {
 		KeyBits:            keyBits,
 		Sans:               cert.DNSNames,
 		IsCA:               cert.IsCA,
+		FingerprintSha256:  formatFingerprint(sha256Sum(cert.Raw)),
+		FingerprintSha1:    formatFingerprint(sha1Sum(cert.Raw)),
+		FingerprintMd5:     formatFingerprint(md5Sum(cert.Raw)),
+		Pem:                encodePEM(cert.Raw),
 	}
+}
+
+func sha256Sum(data []byte) []byte { sum := sha256.Sum256(data); return sum[:] }
+func sha1Sum(data []byte) []byte   { sum := sha1.Sum(data); return sum[:] }
+func md5Sum(data []byte) []byte    { sum := md5.Sum(data); return sum[:] }
+
+// formatFingerprint renders a hash as the "AA:BB:CC:..." form every
+// certificate tool uses, instead of a plain hex string — colon-separated
+// octets are what's easy to eyeball-compare against another tool's output.
+func formatFingerprint(sum []byte) string {
+	parts := make([]string, len(sum))
+	for i, b := range sum {
+		parts[i] = fmt.Sprintf("%02X", b)
+	}
+	return strings.Join(parts, ":")
+}
+
+func encodePEM(der []byte) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
 // weakCipherMarkers are substrings of a cipher suite's name that indicate a

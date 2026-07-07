@@ -15,6 +15,12 @@ export type SslCertificateInfo = {
   keyBits?: number
   sans?: string[]
   isCA: boolean
+  fingerprintSha256: string
+  fingerprintSha1: string
+  fingerprintMd5: string
+  pem: string
+  verified: boolean
+  verificationDetail: string
 }
 
 export type SecurityWarning = {

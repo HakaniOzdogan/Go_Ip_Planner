@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { CircleCheck, CircleX, Lock, ShieldAlert } from '@lucide/vue'
+import { onMounted, ref } from 'vue'
+import { CircleCheck, CircleX, Download, Lock, ShieldAlert } from '@lucide/vue'
 import { checkSsl, SslCheckApiError } from '../services/sslCheckApi'
-import type { SslCheckResult } from '../types/sslCheck'
+import { downloadBlob } from '../utils/download'
+import type { SslCertificateInfo, SslCheckResult } from '../types/sslCheck'
 
 const host = ref('')
 const port = ref<number | null>(null)
@@ -31,6 +32,15 @@ function chainLabel(index: number, total: number): string {
   if (index === 0) return 'Leaf'
   return index === total - 1 ? 'Root' : 'Intermediate'
 }
+
+function downloadCert(cert: SslCertificateInfo, index: number) {
+  downloadBlob(`certificate-${index + 1}.pem`, cert.pem, 'application/x-pem-file')
+}
+
+onMounted(() => {
+  host.value = 'google.com'
+  submit()
+})
 </script>
 
 <template>
@@ -111,10 +121,53 @@ function chainLabel(index: number, total: number): string {
               <dt>Key</dt>
               <dd>{{ cert.publicKeyAlgorithm }}<span v-if="cert.keyBits"> ({{ cert.keyBits }}-bit)</span></dd>
             </div>
+            <div>
+              <dt>Serial Number</dt>
+              <dd class="ssl-mono">{{ cert.serialNumber }}</dd>
+            </div>
+            <div>
+              <dt>Signature Algorithm</dt>
+              <dd>{{ cert.signatureAlgorithm }}</dd>
+            </div>
           </dl>
+
+          <div class="ssl-fingerprints">
+            <div class="ssl-fingerprint-row">
+              <span class="ssl-fingerprint-label">SHA-256</span>
+              <span class="ssl-mono">{{ cert.fingerprintSha256 }}</span>
+            </div>
+            <div class="ssl-fingerprint-row">
+              <span class="ssl-fingerprint-label">SHA-1</span>
+              <span class="ssl-mono">{{ cert.fingerprintSha1 }}</span>
+            </div>
+            <div class="ssl-fingerprint-row">
+              <span class="ssl-fingerprint-label">MD5</span>
+              <span class="ssl-mono">{{ cert.fingerprintMd5 }}</span>
+            </div>
+          </div>
         </div>
         <div v-if="index < result.chain.length - 1" class="ssl-chain-arrow">signed by ↓</div>
       </template>
+    </div>
+
+    <div v-if="result" class="ssl-chain-links-section">
+      <div class="ssl-chain-links-title">Certificate Chain</div>
+      <div class="ssl-chain-links">
+        <div v-for="(cert, index) in result.chain" :key="cert.serialNumber + '-link'" class="ssl-chain-link-item">
+          <div class="ssl-chain-link-wrap">
+            <div class="ssl-chain-link" :class="cert.verified ? 'verified' : 'broken'"></div>
+            <span class="ssl-cert-tooltip">{{ cert.verificationDetail }}</span>
+          </div>
+          <span class="ssl-chain-link-label">{{ chainLabel(index, result.chain.length) }}</span>
+          <span class="ssl-chain-link-status" :class="cert.verified ? 'ok' : 'bad'">
+            {{ cert.verified ? 'Verified' : 'Broken link' }}
+          </span>
+          <button class="secondary-button" type="button" @click="downloadCert(cert, index)">
+            <Download :size="14" />
+            <span>Download</span>
+          </button>
+        </div>
+      </div>
     </div>
   </section>
 </template>

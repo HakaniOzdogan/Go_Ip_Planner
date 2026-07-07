@@ -1410,6 +1410,128 @@ th.sortable-th:hover {
   letter-spacing: 0.04em;
 }
 
+.ssl-chain-links-section {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.ssl-chain-links-title {
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ssl-chain-links {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 28px;
+  padding: 24px 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.ssl-chain-link-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.ssl-chain-link-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+/* A ring (thick border, hollow center) rather than a filled disc — this is
+   what reads as a chain "link" instead of a plain status badge. */
+.ssl-chain-link {
+  width: 64px;
+  height: 64px;
+  border-radius: 999px;
+  border: 12px solid;
+  background: transparent;
+  cursor: help;
+  position: relative;
+}
+
+.ssl-chain-link.verified {
+  border-color: var(--green);
+}
+
+.ssl-chain-link.broken {
+  border-color: var(--red);
+}
+
+/* The visual "break" — a wedge the same color as the surrounding panel,
+   cut into the ring so it reads as a snapped link rather than a solid one. */
+.ssl-chain-link.broken::after {
+  content: '';
+  position: absolute;
+  top: -15px;
+  left: 50%;
+  width: 22px;
+  height: 30px;
+  background: var(--surface-subtle);
+  transform: translateX(-50%) rotate(18deg);
+}
+
+.ssl-chain-link-label {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.ssl-chain-link-status {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.ssl-chain-link-status.ok {
+  color: var(--green);
+}
+
+.ssl-chain-link-status.bad {
+  color: var(--red);
+}
+
+.ssl-cert-tooltip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  width: 220px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-align: left;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition:
+    opacity 150ms ease,
+    transform 150ms ease;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.ssl-chain-link-wrap:hover .ssl-cert-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
 .ssl-cert-subject {
   margin-top: 4px;
   font-size: 15px;
@@ -1424,6 +1546,40 @@ th.sortable-th:hover {
 .ssl-cert-card .detail-list dd {
   font-size: 13px;
   font-weight: 500;
+}
+
+.ssl-mono {
+  font-family: 'Consolas', 'SFMono-Regular', Menlo, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.ssl-fingerprints {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.ssl-fingerprint-row {
+  display: grid;
+  grid-template-columns: 60px 1fr;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.ssl-fingerprint-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.ssl-cert-card .secondary-button {
+  margin-top: 12px;
 }
 
 .ssl-chain-arrow {
