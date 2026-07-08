@@ -751,6 +751,17 @@ th.sortable-th:hover {
   background: #f1f8f4;
 }
 
+/* Lighter than .selected — marks the other packets in the same TCP/UDP
+   stream as the currently selected packet, without hiding which one row is
+   the actual selection. */
+.subnet-table tbody tr.stream-row {
+  background: #f8fbf9;
+}
+
+.subnet-table tbody tr.stream-row:hover {
+  background: #f1f8f4;
+}
+
 .history-panel {
   display: flex;
   flex-direction: column;
@@ -1612,10 +1623,19 @@ th.sortable-th:hover {
 }
 
 .packet-capture .capture-interface-list,
-.packet-capture .table-scroll {
+.packet-capture .packet-capture-results {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* The stream panel scrolls together with the packet table (both live inside
+   .packet-capture-results) instead of being clipped below it — the parent
+   panel is overflow:hidden with the table previously the only flex:1 child. */
+.packet-capture .packet-capture-results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .capture-interface-list {

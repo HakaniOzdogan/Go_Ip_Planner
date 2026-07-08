@@ -39,9 +39,26 @@ function toggleSort(key: SortKey) {
   }
 }
 
+// Quick protocol filter: a display filter over already-captured packets,
+// separate from the BPF capture filter above — it applies instantly without
+// restarting the capture. "Other" covers anything decodePacket didn't
+// recognize as one of the named protocols (e.g. bare IPv4/IPv6).
+const KNOWN_PROTOCOLS = ['TCP', 'UDP', 'DNS', 'ICMPv4', 'ARP'] as const
+const PROTOCOL_FILTERS = ['All', ...KNOWN_PROTOCOLS, 'Other'] as const
+type ProtocolFilter = (typeof PROTOCOL_FILTERS)[number]
+const protocolFilter = ref<ProtocolFilter>('All')
+
+const filteredPackets = computed(() => {
+  if (protocolFilter.value === 'All') return packets.value
+  if (protocolFilter.value === 'Other') {
+    return packets.value.filter((p) => !KNOWN_PROTOCOLS.includes(p.protocol as (typeof KNOWN_PROTOCOLS)[number]))
+  }
+  return packets.value.filter((p) => p.protocol === protocolFilter.value)
+})
+
 const sortedPackets = computed(() => {
   const dir = sortDir.value === 'asc' ? 1 : -1
-  return [...packets.value].sort((a, b) => {
+  return [...filteredPackets.value].sort((a, b) => {
     switch (sortKey.value) {
       case 'timestamp':
         return a.timestamp.localeCompare(b.timestamp) * dir
@@ -54,6 +71,23 @@ const sortedPackets = computed(() => {
     }
   })
 })
+
+// selectedPacket drives the "Follow Stream" style panel below the table —
+// clicking a packet shows every other packet sharing its stream ID (same
+// TCP/UDP conversation, either direction) in sequence with a running total.
+const selectedPacket = ref<PacketInfo | null>(null)
+
+function selectPacket(pkt: PacketInfo) {
+  selectedPacket.value = selectedPacket.value?.number === pkt.number ? null : pkt
+}
+
+const streamPackets = computed(() => {
+  const id = selectedPacket.value?.streamId
+  if (!id) return []
+  return packets.value.filter((p) => p.streamId === id).sort((a, b) => a.number - b.number)
+})
+
+const streamTotalLength = computed(() => streamPackets.value.reduce((sum, p) => sum + p.length, 0))
 
 function endpoint(ip?: string, port?: number): string {
   if (!ip) return '—'
@@ -119,6 +153,7 @@ function startCapture() {
   capturing.value = true
   error.value = ''
   packets.value = []
+  selectedPacket.value = null
 
   stopStream = streamCapture(
     { interface: selectedInterface.value, filter: filter.value },
@@ -132,6 +167,7 @@ function startCapture() {
       onStopped(message) {
         capturing.value = false
         packets.value = []
+        selectedPacket.value = null
         if (message) error.value = message
         startActivityStream()
       },
@@ -139,6 +175,7 @@ function startCapture() {
         error.value = message
         capturing.value = false
         packets.value = []
+        selectedPacket.value = null
         startActivityStream()
       },
     },
@@ -150,6 +187,7 @@ function stopCapture() {
   stopStream = null
   capturing.value = false
   packets.value = []
+  selectedPacket.value = null
   startActivityStream()
 }
 
@@ -181,6 +219,19 @@ onUnmounted(() => {
       <span>Capture filter (optional)</span>
       <input v-model="filter" autocomplete="off" placeholder="tcp port 443" :disabled="capturing" />
     </label>
+
+    <div v-if="packets.length" class="filter-chips">
+      <button
+        v-for="proto in PROTOCOL_FILTERS"
+        :key="proto"
+        type="button"
+        class="secondary-button"
+        :class="{ active: protocolFilter === proto }"
+        @click="protocolFilter = proto"
+      >
+        {{ proto }}
+      </button>
+    </div>
 
     <p v-if="error" class="inline-error">{{ error }}</p>
 
@@ -230,6 +281,7 @@ onUnmounted(() => {
       <span class="network-scan-count"><strong>{{ packets.length }}</strong> packets shown (last {{ MAX_PACKETS }} kept)</span>
     </div>
 
+    <div class="packet-capture-results">
     <div v-if="packets.length" class="table-scroll">
       <table class="subnet-table network-scan-table">
         <thead>
@@ -268,7 +320,15 @@ onUnmounted(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="pkt in sortedPackets" :key="pkt.number">
+          <tr
+            v-for="pkt in sortedPackets"
+            :key="pkt.number"
+            :class="{
+              selected: selectedPacket?.number === pkt.number,
+              'stream-row': selectedPacket && pkt.streamId === selectedPacket.streamId && pkt.number !== selectedPacket.number,
+            }"
+            @click="selectPacket(pkt)"
+          >
             <td class="network-scan-host">{{ pkt.number }}</td>
             <td>{{ pkt.timestamp }}</td>
             <td>{{ endpoint(pkt.srcIp, pkt.srcPort) }}</td>
@@ -281,5 +341,54 @@ onUnmounted(() => {
       </table>
     </div>
     <p v-else-if="capturing" class="empty-state">Waiting for packets…</p>
+
+    <div v-if="selectedPacket" class="ssl-summary">
+      <div class="ssl-summary-row">
+        <span v-if="streamPackets.length" class="ssl-host">
+          Stream #{{ selectedPacket.streamId }}
+          <span class="ssl-protocol-badge">{{ selectedPacket.protocol }}</span>
+        </span>
+        <span v-else class="ssl-host">Packet #{{ selectedPacket.number }}</span>
+        <button class="secondary-button" type="button" @click="selectedPacket = null">
+          <X :size="14" />
+          <span>Close</span>
+        </button>
+      </div>
+
+      <span v-if="streamPackets.length" class="network-scan-count">
+        <strong>{{ streamPackets.length }}</strong> packets in this stream, <strong>{{ streamTotalLength }}</strong>
+        bytes total
+      </span>
+      <p v-else class="empty-state">This packet doesn't belong to a TCP/UDP stream — it's a standalone packet.</p>
+
+      <div v-if="streamPackets.length" class="table-scroll">
+        <table class="subnet-table">
+          <thead>
+            <tr>
+              <th>No.</th>
+              <th>Time</th>
+              <th>Direction</th>
+              <th>Length</th>
+              <th>Info</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="pkt in streamPackets"
+              :key="pkt.number"
+              :class="{ selected: pkt.number === selectedPacket.number }"
+              @click="selectPacket(pkt)"
+            >
+              <td class="network-scan-host">{{ pkt.number }}</td>
+              <td>{{ pkt.timestamp }}</td>
+              <td>{{ endpoint(pkt.srcIp, pkt.srcPort) }} → {{ endpoint(pkt.dstIp, pkt.dstPort) }}</td>
+              <td>{{ pkt.length }}</td>
+              <td>{{ pkt.info || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    </div>
   </section>
 </template>

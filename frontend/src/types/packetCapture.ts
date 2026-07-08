@@ -19,6 +19,7 @@ export type PacketInfo = {
   protocol: string
   length: number
   info: string
+  streamId?: number
 }
 
 export type CaptureEvent =

@@ -56,6 +56,39 @@ type PacketInfo struct {
 	Protocol  string `json:"protocol"`
 	Length    int    `json:"length"`
 	Info      string `json:"info"`
+	// StreamID groups packets that belong to the same TCP/UDP conversation
+	// regardless of direction, so the UI can show "everything that belongs
+	// with this packet" the way Wireshark's Follow Stream does — 0 means the
+	// packet has no ports (ARP, ICMPv4, ...) and isn't part of a stream.
+	StreamID int `json:"streamId,omitempty"`
+}
+
+// streamTracker assigns a stable, direction-independent ID to each TCP/UDP
+// conversation seen during a single capture session, so packets flowing
+// A->B and B->A land in the same stream.
+type streamTracker struct {
+	ids  map[string]int
+	next int
+}
+
+func newStreamTracker() *streamTracker {
+	return &streamTracker{ids: make(map[string]int)}
+}
+
+func (t *streamTracker) assign(protocol, endpointA, endpointB string) int {
+	if endpointA == "" || endpointB == "" {
+		return 0
+	}
+	key := protocol + "|" + endpointA + "|" + endpointB
+	if endpointB < endpointA {
+		key = protocol + "|" + endpointB + "|" + endpointA
+	}
+	if id, ok := t.ids[key]; ok {
+		return id
+	}
+	t.next++
+	t.ids[key] = t.next
+	return t.next
 }
 
 type CaptureEvent struct {
@@ -206,6 +239,7 @@ func (s *PacketCaptureService) StartCaptureStream(ctx context.Context, request P
 	packetChan := source.Packets()
 
 	number := 0
+	streams := newStreamTracker()
 	for {
 		select {
 		case <-ctx.Done():
@@ -217,7 +251,7 @@ func (s *PacketCaptureService) StartCaptureStream(ctx context.Context, request P
 				return nil
 			}
 			number++
-			events <- CaptureEvent{Type: "packet", Packet: decodePacket(number, packet)}
+			events <- CaptureEvent{Type: "packet", Packet: decodePacket(number, packet, streams)}
 			if number >= maxPacketBurst {
 				events <- CaptureEvent{Type: "stopped", Message: "Packet limit reached for this session."}
 				return nil
@@ -226,7 +260,7 @@ func (s *PacketCaptureService) StartCaptureStream(ctx context.Context, request P
 	}
 }
 
-func decodePacket(number int, packet gopacket.Packet) *PacketInfo {
+func decodePacket(number int, packet gopacket.Packet, streams *streamTracker) *PacketInfo {
 	info := &PacketInfo{
 		Number:    number,
 		Timestamp: packet.Metadata().Timestamp.Format("15:04:05.000"),
@@ -269,6 +303,12 @@ func decodePacket(number int, packet gopacket.Packet) *PacketInfo {
 		if netLayer := packet.NetworkLayer(); netLayer != nil {
 			info.Protocol = netLayer.LayerType().String()
 		}
+	}
+
+	if info.SrcPort != 0 || info.DstPort != 0 {
+		endpointA := fmt.Sprintf("%s:%d", info.SrcIP, info.SrcPort)
+		endpointB := fmt.Sprintf("%s:%d", info.DstIP, info.DstPort)
+		info.StreamID = streams.assign(info.Protocol, endpointA, endpointB)
 	}
 
 	return info
