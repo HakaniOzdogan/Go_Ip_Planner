@@ -242,6 +242,20 @@ button:disabled {
   letter-spacing: 0;
 }
 
+.packet-sender-my-ip {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.packet-sender-my-ip strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
 .field {
   display: grid;
   gap: 7px;
@@ -1674,9 +1688,23 @@ th.sortable-th:hover {
   cursor: pointer;
 }
 
-.capture-interface-row:hover {
+.capture-interface-row:hover,
+.capture-interface-row.active {
   border-color: var(--green);
   background: var(--green-soft);
+}
+
+.packet-sender-device-scan {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.packet-sender-device-list {
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 8px;
 }
 
 .capture-interface-row svg {

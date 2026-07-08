@@ -83,18 +83,30 @@ func (s *PacketSenderService) SendAndListen(ctx context.Context, req PacketSendR
 		return subnet.CodeError{Code: "INTERFACE_UNAVAILABLE", Err: errors.New("selected interface has no IPv4 address")}
 	}
 
-	nextHopIP := req.DstIP
-	if !srcIPNet.Contains(dstIP) {
-		gateway, err := defaultGatewayFor(srcIP.String())
-		if err != nil {
-			return subnet.CodeError{Code: "GATEWAY_NOT_FOUND", Err: err}
-		}
-		nextHopIP = gateway
-	}
+	// A broadcast destination (the subnet's own X.X.X.255 or the universal
+	// 255.255.255.255) is addressed at the Ethernet level directly to
+	// ff:ff:ff:ff:ff:ff — ARP doesn't apply, there's no single owner to
+	// resolve a MAC for. srcIPNet.Contains would happily say the subnet
+	// broadcast address is "in range", so this check has to run first.
+	isBroadcast := dstIP.Equal(net.IPv4bcast) || dstIP.Equal(subnetBroadcast(srcIPNet))
 
-	nextHopMAC, err := resolveMAC(ctx, nextHopIP)
-	if err != nil {
-		return subnet.CodeError{Code: "ARP_FAILED", Err: err}
+	var nextHopMAC net.HardwareAddr
+	if isBroadcast {
+		nextHopMAC = net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	} else {
+		nextHopIP := req.DstIP
+		if !srcIPNet.Contains(dstIP) {
+			gateway, err := defaultGatewayFor(srcIP.String())
+			if err != nil {
+				return subnet.CodeError{Code: "GATEWAY_NOT_FOUND", Err: err}
+			}
+			nextHopIP = gateway
+		}
+
+		nextHopMAC, err = resolveMAC(ctx, nextHopIP)
+		if err != nil {
+			return subnet.CodeError{Code: "ARP_FAILED", Err: err}
+		}
 	}
 
 	srcPort := req.SrcPort
@@ -116,9 +128,17 @@ func (s *PacketSenderService) SendAndListen(ctx context.Context, req PacketSendR
 	// Only the destination replying from its own IP/port back to ours counts
 	// as a reply — without this filter we'd also match our own outgoing
 	// packet, which already has a source host/port matching one side of a
-	// plain "host X and port Y" filter.
-	replyFilter := fmt.Sprintf("src host %s and src port %d and dst host %s and dst port %d",
-		req.DstIP, req.DstPort, srcIP.String(), srcPort)
+	// plain "host X and port Y" filter. A broadcast send can draw replies
+	// from any number of different hosts, each answering from its own real
+	// IP (never from the broadcast address itself), so that case drops the
+	// "src host" constraint and matches on port alone.
+	var replyFilter string
+	if isBroadcast {
+		replyFilter = fmt.Sprintf("dst host %s and dst port %d and src port %d", srcIP.String(), srcPort, req.DstPort)
+	} else {
+		replyFilter = fmt.Sprintf("src host %s and src port %d and dst host %s and dst port %d",
+			req.DstIP, req.DstPort, srcIP.String(), srcPort)
+	}
 	if err := handle.SetBPFFilter(replyFilter); err != nil {
 		return subnet.CodeError{Code: "INVALID_FILTER", Err: err}
 	}
@@ -285,6 +305,21 @@ func buildPacket(protocol string, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP 
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// subnetBroadcast computes the directed broadcast address for ipNet (e.g.
+// 192.168.1.0/24 -> 192.168.1.255) by setting every host bit to 1.
+func subnetBroadcast(ipNet *net.IPNet) net.IP {
+	ip := ipNet.IP.To4()
+	mask := ipNet.Mask
+	if ip == nil || len(mask) != net.IPv4len {
+		return nil
+	}
+	bcast := make(net.IP, net.IPv4len)
+	for i := range ip {
+		bcast[i] = ip[i] | ^mask[i]
+	}
+	return bcast
 }
 
 func hasFlag(flags []string, name string) bool {

@@ -19,6 +19,10 @@ const notes = [
     detail: 'Your OS\'s own TCP stack doesn\'t know about a hand-built connection, so when it sees a reply to one, it typically resets it automatically — the same limitation hping/scapy have. This tool only shows what actually crossed the wire, it doesn\'t try to work around that.',
   },
   {
+    term: 'Broadcast destinations',
+    detail: 'Sending to the subnet\'s broadcast address (e.g. 192.168.1.255) or 255.255.255.255 reaches every device on the local network at once — the destination MAC becomes ff:ff:ff:ff:ff:ff instead of one ARP-resolved device, and any number of different hosts can reply, each shown as its own row.',
+  },
+  {
     term: 'Visible in Packet Capture too',
     detail: 'Npcap captures both outgoing and incoming traffic on an interface, so if you have a Packet Capture session running on the same interface, the packet you send (and any reply) will show up there as well.',
   },

@@ -2,6 +2,7 @@ export type NetworkInterfaceInfo = {
   name: string
   description: string
   addresses?: string[]
+  cidr?: string
 }
 
 export type PacketCaptureRequest = {

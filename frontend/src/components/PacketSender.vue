@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Send } from '@lucide/vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Radar, Radio, Send } from '@lucide/vue'
 import { listInterfaces } from '../services/packetCaptureApi'
+import { streamNetworkScan } from '../services/networkScanApi'
 import { streamSend } from '../services/packetSenderApi'
 import type { NetworkInterfaceInfo, PacketInfo } from '../types/packetCapture'
+import type { NetworkHostResult } from '../types/networkScan'
 import type { PacketProtocol, TcpFlag } from '../types/packetSender'
 
 const PROTOCOLS: PacketProtocol[] = ['tcp', 'udp']
@@ -37,6 +39,82 @@ const replies = ref<PacketInfo[]>([])
 let stopStream: (() => void) | null = null
 
 const canSend = computed(() => !!selectedInterface.value && !!dstIp.value.trim() && !!dstPort.value && !sending.value)
+
+const selectedIface = computed(() => interfaces.value.find((i) => i.name === selectedInterface.value))
+
+// subnetBroadcast computes the directed broadcast address (e.g.
+// 192.168.30.0/24 -> 192.168.30.255) from the selected interface's own CIDR,
+// so the user doesn't have to work it out and type it by hand.
+const subnetBroadcast = computed(() => {
+  const cidr = selectedIface.value?.cidr
+  if (!cidr) return null
+  const [ip, prefixStr] = cidr.split('/')
+  const prefix = Number(prefixStr)
+  const octets = ip?.split('.').map(Number) ?? []
+  if (octets.length !== 4 || octets.some((o) => Number.isNaN(o)) || Number.isNaN(prefix) || prefix < 0 || prefix > 32) {
+    return null
+  }
+  const ipInt = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0
+  const maskInt = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
+  const bcastInt = (ipInt | (~maskInt >>> 0)) >>> 0
+  return [(bcastInt >>> 24) & 0xff, (bcastInt >>> 16) & 0xff, (bcastInt >>> 8) & 0xff, bcastInt & 0xff].join('.')
+})
+
+const scanningDevices = ref(false)
+const deviceScanProgress = ref<{ scanned: number; total: number } | null>(null)
+const deviceScanError = ref('')
+const devices = ref<NetworkHostResult[]>([])
+
+let stopDeviceScan: (() => void) | null = null
+
+// Switching interfaces means the previous device list belongs to a
+// different subnet — clear it so a stale IP from another network can't be
+// picked by mistake.
+watch(selectedInterface, () => {
+  stopDeviceScan?.()
+  scanningDevices.value = false
+  deviceScanProgress.value = null
+  devices.value = []
+})
+
+function scanDevices() {
+  const cidr = selectedIface.value?.cidr
+  if (!cidr) return
+  stopDeviceScan?.()
+
+  scanningDevices.value = true
+  deviceScanError.value = ''
+  devices.value = []
+  deviceScanProgress.value = { scanned: 0, total: 0 }
+
+  stopDeviceScan = streamNetworkScan(
+    { targets: cidr },
+    {
+      onHost(event) {
+        if (event.host.alive) devices.value.push(event.host)
+        deviceScanProgress.value = { scanned: event.scanned, total: event.total }
+      },
+      onUpdate(event) {
+        if (event.host.alive && !devices.value.some((d) => d.host === event.host.host)) {
+          devices.value.push(event.host)
+        }
+      },
+      onDone() {
+        scanningDevices.value = false
+        deviceScanProgress.value = null
+      },
+      onError(message) {
+        deviceScanError.value = message
+        scanningDevices.value = false
+        deviceScanProgress.value = null
+      },
+    },
+  )
+}
+
+function pickDevice(host: NetworkHostResult) {
+  dstIp.value = host.host
+}
 
 function toggleFlag(flag: TcpFlag) {
   flagState.value[flag] = !flagState.value[flag]
@@ -106,7 +184,10 @@ onMounted(async () => {
   }
 })
 
-onUnmounted(() => stopStream?.())
+onUnmounted(() => {
+  stopStream?.()
+  stopDeviceScan?.()
+})
 </script>
 
 <template>
@@ -114,6 +195,10 @@ onUnmounted(() => stopStream?.())
     <div class="panel-title">
       <Send :size="18" />
       <h2>Packet Sender</h2>
+      <span v-if="selectedIface?.addresses?.length" class="packet-sender-my-ip">
+        <span>Your IP</span>
+        <strong>{{ selectedIface.addresses[0] }}</strong>
+      </span>
     </div>
 
     <form @submit.prevent="send">
@@ -140,9 +225,58 @@ onUnmounted(() => stopStream?.())
         </button>
       </div>
 
+      <div class="field">
+        <span>Devices on this network</span>
+        <div class="packet-sender-device-scan">
+          <button
+            type="button"
+            class="secondary-button"
+            :disabled="!selectedIface?.cidr || scanningDevices || sending"
+            @click="scanDevices"
+          >
+            <Radar :size="14" />
+            <span>{{ scanningDevices ? 'Scanning' : 'Scan network' }}</span>
+          </button>
+          <span v-if="deviceScanProgress" class="empty-state">
+            {{ deviceScanProgress.scanned }} / {{ deviceScanProgress.total }} checked
+          </span>
+        </div>
+        <p v-if="!selectedIface?.cidr" class="empty-state">This interface's subnet couldn't be detected.</p>
+        <p v-if="deviceScanError" class="inline-error">{{ deviceScanError }}</p>
+
+        <div v-if="devices.length" class="capture-interface-list packet-sender-device-list">
+          <button
+            v-for="d in devices"
+            :key="d.host"
+            type="button"
+            class="capture-interface-row"
+            :class="{ active: dstIp === d.host }"
+            @click="pickDevice(d)"
+          >
+            <span class="capture-interface-addr">{{ d.host }}</span>
+            <span v-if="d.hostname" class="capture-interface-desc">{{ d.hostname }}</span>
+            <span v-if="d.vendor || d.mac" class="device-cell">
+              <span v-if="d.vendor" class="device-vendor-row">{{ d.vendor }}</span>
+              <span v-if="d.mac" class="device-mac">{{ d.mac }}</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
       <label class="field">
         <span>Destination IP</span>
-        <input v-model="dstIp" autocomplete="off" placeholder="192.168.1.1" :disabled="sending" />
+        <div class="field-with-action">
+          <input v-model="dstIp" autocomplete="off" placeholder="192.168.1.1" :disabled="sending" />
+          <button
+            type="button"
+            class="icon-button"
+            title="Fill with this network's broadcast address"
+            :disabled="!subnetBroadcast || sending"
+            @click="dstIp = subnetBroadcast as string"
+          >
+            <Radio :size="16" />
+          </button>
+        </div>
       </label>
 
       <label class="field">

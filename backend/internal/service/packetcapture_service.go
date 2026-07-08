@@ -32,6 +32,11 @@ type NetworkInterfaceInfo struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Addresses   []string `json:"addresses,omitempty"`
+	// Cidr is this interface's own IPv4 subnet in CIDR notation (e.g.
+	// "192.168.1.104/24"), used to auto-scan "devices on this network"
+	// without the caller having to know or type the range themselves.
+	// Left empty if the interface's subnet mask couldn't be resolved.
+	Cidr string `json:"cidr,omitempty"`
 }
 
 type PacketCaptureRequest struct {
@@ -140,10 +145,20 @@ func (s *PacketCaptureService) ListInterfaces() ([]NetworkInterfaceInfo, error) 
 				addrs = append(addrs, a.IP.String())
 			}
 		}
+
+		var cidr string
+		// Best-effort: some pseudo-adapters have no stdlib net.Interface
+		// counterpart to correlate against, in which case Cidr is just left
+		// empty rather than failing the whole interface list.
+		if _, ipNet, err := resolveInterfaceDetails(dev.Name); err == nil {
+			cidr = ipNet.String()
+		}
+
 		infos = append(infos, NetworkInterfaceInfo{
 			Name:        dev.Name,
 			Description: dev.Description,
 			Addresses:   addrs,
+			Cidr:        cidr,
 		})
 	}
 	return infos, nil
