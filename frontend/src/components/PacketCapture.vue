@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, ChevronUp, Radio, Wifi, X } from '@lucide/vue'
 import { listInterfaces, streamActivity, streamCapture } from '../services/packetCaptureApi'
 import type { InterfaceActivity, NetworkInterfaceInfo, PacketInfo } from '../types/packetCapture'
@@ -10,7 +10,11 @@ const ACTIVITY_HISTORY_LENGTH = 20
 // maxHeight mirrors the notes sidebar's rendered height (measured by the
 // parent via ResizeObserver) so this panel never grows the page taller as
 // packets accumulate — it scrolls its own list/table internally instead.
-const props = defineProps<{ maxHeight?: number | null }>()
+// active reflects whether this is the currently-visible tab (App.vue keeps
+// this component mounted via v-show when the user switches tabs, so a
+// running capture keeps flowing in the background). See the watch() near
+// the bottom of this block for what happens when it flips.
+const props = defineProps<{ maxHeight?: number | null; active?: boolean }>()
 const panelStyle = computed(() => (props.maxHeight ? { maxHeight: `${props.maxHeight}px` } : {}))
 
 const interfaces = ref<NetworkInterfaceInfo[]>([])
@@ -88,6 +92,31 @@ const streamPackets = computed(() => {
 })
 
 const streamTotalLength = computed(() => streamPackets.value.reduce((sum, p) => sum + p.length, 0))
+
+type HexDumpRow = { offset: string; hex: string; ascii: string }
+
+// hexDumpRows turns the selected packet's raw hex string into 16-bytes-per-
+// row offset/hex/ASCII groups, the same layout Wireshark's byte pane uses.
+const hexDumpRows = computed<HexDumpRow[]>(() => {
+  const raw = selectedPacket.value?.rawHex
+  if (!raw) return []
+
+  const bytes: number[] = []
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    bytes.push(parseInt(raw.slice(i, i + 2), 16))
+  }
+
+  const rows: HexDumpRow[] = []
+  for (let i = 0; i < bytes.length; i += 16) {
+    const chunk = bytes.slice(i, i + 16)
+    rows.push({
+      offset: i.toString(16).padStart(4, '0'),
+      hex: chunk.map((b) => b.toString(16).padStart(2, '0')).join(' '),
+      ascii: chunk.map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join(''),
+    })
+  }
+  return rows
+})
 
 function endpoint(ip?: string, port?: number): string {
   if (!ip) return '—'
@@ -191,6 +220,40 @@ function stopCapture() {
   startActivityStream()
 }
 
+const INACTIVITY_STOP_DELAY = 3 * 60 * 1000
+let inactivityTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearInactivityTimer() {
+  if (inactivityTimer) {
+    clearTimeout(inactivityTimer)
+    inactivityTimer = null
+  }
+}
+
+// Leaving the tab (active -> false) doesn't touch the capture or activity
+// stream at all — they keep running exactly as before. Only if the user
+// doesn't come back within INACTIVITY_STOP_DELAY does anything actually
+// stop, so a quick glance at another tab never interrupts a capture.
+watch(
+  () => props.active,
+  (isActive) => {
+    clearInactivityTimer()
+    if (isActive) {
+      if (!capturing.value && !stopActivityStream) {
+        startActivityStream()
+      }
+    } else {
+      inactivityTimer = setTimeout(() => {
+        if (capturing.value) {
+          stopCapture()
+        } else {
+          stopActivityStreamHandle()
+        }
+      }, INACTIVITY_STOP_DELAY)
+    }
+  },
+)
+
 onMounted(async () => {
   try {
     interfaces.value = await listInterfaces()
@@ -203,6 +266,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  clearInactivityTimer()
   stopStream?.()
   stopActivityStreamHandle()
 })
@@ -387,6 +451,17 @@ onUnmounted(() => {
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div v-if="hexDumpRows.length" class="packet-hexdump">
+        <h3 class="packet-hexdump-title">Packet Bytes</h3>
+        <div class="packet-hexdump-scroll">
+          <div v-for="row in hexDumpRows" :key="row.offset" class="packet-hexdump-row">
+            <span class="packet-hexdump-offset">{{ row.offset }}</span>
+            <span class="packet-hexdump-hex">{{ row.hex }}</span>
+            <span class="packet-hexdump-ascii">{{ row.ascii }}</span>
+          </div>
+        </div>
       </div>
     </div>
     </div>

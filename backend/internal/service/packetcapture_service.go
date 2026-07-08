@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -47,10 +48,12 @@ type PacketCaptureRequest struct {
 	Filter string `json:"filter,omitempty"`
 }
 
-// PacketInfo intentionally excludes payload/hex content — only header
-// metadata (addresses, ports, protocol, length) and a short decoded summary
-// are ever surfaced. That's enough to see what's happening on the wire
-// without turning this into a tool for reading other people's data.
+// PacketInfo carries header metadata (addresses, ports, protocol, length), a
+// short decoded summary, and the full raw frame as hex (RawHex) for a
+// Wireshark-style byte view. This app's own responsible-use note already
+// tells the user to only capture on networks/interfaces they own or have
+// permission to monitor — the same rule that applies to running Wireshark
+// itself applies here.
 type PacketInfo struct {
 	Number    int    `json:"number"`
 	Timestamp string `json:"timestamp"`
@@ -61,6 +64,10 @@ type PacketInfo struct {
 	Protocol  string `json:"protocol"`
 	Length    int    `json:"length"`
 	Info      string `json:"info"`
+	// RawHex is the complete captured frame (Ethernet header through
+	// payload), hex-encoded, so the frontend can render an offset/hex/ASCII
+	// dump the same way Wireshark's bottom pane does.
+	RawHex string `json:"rawHex,omitempty"`
 	// StreamID groups packets that belong to the same TCP/UDP conversation
 	// regardless of direction, so the UI can show "everything that belongs
 	// with this packet" the way Wireshark's Follow Stream does — 0 means the
@@ -279,6 +286,7 @@ func decodePacket(number int, packet gopacket.Packet, streams *streamTracker) *P
 	info := &PacketInfo{
 		Number:    number,
 		Timestamp: packet.Metadata().Timestamp.Format("15:04:05.000"),
+		RawHex:    hex.EncodeToString(packet.Data()),
 		Length:    packet.Metadata().Length,
 		Protocol:  "Other",
 		Info:      "",

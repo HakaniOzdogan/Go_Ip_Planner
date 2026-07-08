@@ -21,6 +21,7 @@ export type PacketInfo = {
   length: number
   info: string
   streamId?: number
+  rawHex?: string
 }
 
 export type CaptureEvent =

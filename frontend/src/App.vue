@@ -44,9 +44,16 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-const activeTab = ref<
-  'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'packet-capture' | 'packet-sender'
->('calculator')
+type TabName = 'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'packet-capture' | 'packet-sender'
+const activeTab = ref<TabName>('calculator')
+
+// Tabs are shown/hidden with v-show (not v-if) so switching away from one
+// never destroys it — a running Packet Capture, an in-progress scan, or a
+// filled-in Packet Sender form all just keep going in the background. Each
+// tab's actual component is still mounted lazily on first visit (v-if) via
+// this set, so a tab the user never opens never fires its onMounted calls.
+const visitedTabs = ref<Set<TabName>>(new Set())
+watch(activeTab, (tab) => visitedTabs.value.add(tab), { immediate: true })
 
 // The Packet Capture panel caps its own height to whatever the notes
 // sidebar next to it naturally renders at, scrolling its own content
@@ -245,7 +252,7 @@ onMounted(async () => {
         </button>
       </nav>
 
-      <div v-if="activeTab === 'calculator'" class="main-grid">
+      <div v-show="activeTab === 'calculator'" class="main-grid">
         <div class="control-column">
           <aside class="control-rail">
             <CalculatorForm
@@ -328,27 +335,29 @@ onMounted(async () => {
         </div>
       </div>
 
-      <section v-if="activeTab === 'port-checker'" class="tool-section">
+      <section v-show="activeTab === 'port-checker'" class="tool-section">
         <div class="section-heading">
           <p class="eyebrow">Network Tools</p>
           <h2>Port Utilities</h2>
         </div>
-        <div class="tool-layout">
-          <aside class="tool-sidebar">
-            <PortCheckerInfo />
-          </aside>
-          <PortChecker />
-        </div>
+        <template v-if="visitedTabs.has('port-checker')">
+          <div class="tool-layout">
+            <aside class="tool-sidebar">
+              <PortCheckerInfo />
+            </aside>
+            <PortChecker />
+          </div>
 
-        <CommonPortsReference />
+          <CommonPortsReference />
+        </template>
       </section>
 
-      <section v-if="activeTab === 'network-scanner'" class="tool-section">
+      <section v-show="activeTab === 'network-scanner'" class="tool-section">
         <div class="section-heading">
           <p class="eyebrow">Network Tools</p>
           <h2>Network Scanner</h2>
         </div>
-        <div class="tool-layout">
+        <div v-if="visitedTabs.has('network-scanner')" class="tool-layout">
           <aside class="tool-sidebar">
             <NetworkScannerInfo />
           </aside>
@@ -356,12 +365,12 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section v-if="activeTab === 'ssl-checker'" class="tool-section">
+      <section v-show="activeTab === 'ssl-checker'" class="tool-section">
         <div class="section-heading">
           <p class="eyebrow">Network Tools</p>
           <h2>SSL Checker</h2>
         </div>
-        <div class="tool-layout">
+        <div v-if="visitedTabs.has('ssl-checker')" class="tool-layout">
           <aside class="tool-sidebar">
             <SslCheckerInfo />
           </aside>
@@ -369,25 +378,25 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section v-if="activeTab === 'packet-capture'" class="tool-section">
+      <section v-show="activeTab === 'packet-capture'" class="tool-section">
         <div class="section-heading">
           <p class="eyebrow">Network Tools</p>
           <h2>Packet Capture</h2>
         </div>
-        <div class="tool-layout">
+        <div v-if="visitedTabs.has('packet-capture')" class="tool-layout">
           <aside class="tool-sidebar" ref="packetCaptureSidebar">
             <PacketCaptureInfo />
           </aside>
-          <PacketCapture :max-height="packetCaptureSidebarHeight" />
+          <PacketCapture :max-height="packetCaptureSidebarHeight" :active="activeTab === 'packet-capture'" />
         </div>
       </section>
 
-      <section v-if="activeTab === 'packet-sender'" class="tool-section">
+      <section v-show="activeTab === 'packet-sender'" class="tool-section">
         <div class="section-heading">
           <p class="eyebrow">Network Tools</p>
           <h2>Packet Sender</h2>
         </div>
-        <div class="tool-layout">
+        <div v-if="visitedTabs.has('packet-sender')" class="tool-layout">
           <aside class="tool-sidebar">
             <PacketSenderInfo />
           </aside>

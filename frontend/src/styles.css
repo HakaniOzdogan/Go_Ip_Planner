@@ -1707,6 +1707,52 @@ th.sortable-th:hover {
   margin-top: 8px;
 }
 
+.packet-hexdump {
+  margin-top: 12px;
+}
+
+.packet-hexdump-title {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.packet-hexdump-scroll {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 8px 10px;
+}
+
+.packet-hexdump-row {
+  display: flex;
+  gap: 14px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.packet-hexdump-offset {
+  flex-shrink: 0;
+  width: 36px;
+  color: var(--muted);
+}
+
+.packet-hexdump-hex {
+  flex-shrink: 0;
+  width: 340px;
+  color: var(--ink);
+}
+
+.packet-hexdump-ascii {
+  color: var(--muted);
+}
+
 .capture-interface-row svg {
   flex-shrink: 0;
   color: var(--green);
