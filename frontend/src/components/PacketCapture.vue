@@ -7,6 +7,12 @@ import type { InterfaceActivity, NetworkInterfaceInfo, PacketInfo } from '../typ
 const MAX_PACKETS = 500
 const ACTIVITY_HISTORY_LENGTH = 20
 
+// maxHeight mirrors the notes sidebar's rendered height (measured by the
+// parent via ResizeObserver) so this panel never grows the page taller as
+// packets accumulate — it scrolls its own list/table internally instead.
+const props = defineProps<{ maxHeight?: number | null }>()
+const panelStyle = computed(() => (props.maxHeight ? { maxHeight: `${props.maxHeight}px` } : {}))
+
 const interfaces = ref<NetworkInterfaceInfo[]>([])
 const selectedInterface = ref('')
 const filter = ref('')
@@ -165,7 +171,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="panel packet-capture">
+  <section class="panel packet-capture" :style="panelStyle">
     <div class="panel-title">
       <Radio :size="18" />
       <h2>Packet Capture</h2>

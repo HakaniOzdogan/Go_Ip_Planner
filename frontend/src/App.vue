@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Activity, GitCompare, History, Lock, Network, Plug, Radar, Radio, ServerCog } from '@lucide/vue'
 import CalculatorForm from './components/CalculatorForm.vue'
 import ResultSummary from './components/ResultSummary.vue'
@@ -43,6 +43,25 @@ const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
 const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'packet-capture'>('calculator')
+
+// The Packet Capture panel caps its own height to whatever the notes
+// sidebar next to it naturally renders at, scrolling its own content
+// internally instead of stretching the page taller as packets accumulate.
+const packetCaptureSidebar = ref<HTMLElement | null>(null)
+const packetCaptureSidebarHeight = ref<number | null>(null)
+let packetCaptureSidebarObserver: ResizeObserver | null = null
+
+watch(packetCaptureSidebar, (el) => {
+  packetCaptureSidebarObserver?.disconnect()
+  packetCaptureSidebarObserver = null
+  if (!el) return
+  packetCaptureSidebarObserver = new ResizeObserver(([entry]) => {
+    packetCaptureSidebarHeight.value = entry.contentRect.height
+  })
+  packetCaptureSidebarObserver.observe(el)
+})
+
+onUnmounted(() => packetCaptureSidebarObserver?.disconnect())
 
 const subnets = computed(() => result.value?.result.subnets ?? [])
 const selectedSubnet = computed(() => {
@@ -343,10 +362,10 @@ onMounted(async () => {
           <h2>Packet Capture</h2>
         </div>
         <div class="tool-layout">
-          <aside class="tool-sidebar">
+          <aside class="tool-sidebar" ref="packetCaptureSidebar">
             <PacketCaptureInfo />
           </aside>
-          <PacketCapture />
+          <PacketCapture :max-height="packetCaptureSidebarHeight" />
         </div>
       </section>
     </section>

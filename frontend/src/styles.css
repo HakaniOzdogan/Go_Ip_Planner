@@ -1605,10 +1605,24 @@ th.sortable-th:hover {
   font-weight: 700;
 }
 
+.packet-capture {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.packet-capture .capture-interface-list,
+.packet-capture .table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .capture-interface-list {
   display: grid;
   gap: 8px;
   margin-top: 4px;
+  align-content: start;
 }
 
 .capture-interface-row {
