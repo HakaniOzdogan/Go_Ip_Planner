@@ -972,6 +972,21 @@ th.sortable-th:hover {
   gap: 8px;
 }
 
+.packet-sender-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.packet-sender-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .filter-chips .secondary-button.active {
   border-color: var(--green);
   background: var(--green-soft);

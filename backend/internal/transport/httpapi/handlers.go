@@ -328,6 +328,65 @@ func (r *Router) streamPacketCapture(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+// streamPacketSend mirrors streamPacketCapture's SSE shape: one GET request
+// both injects the hand-built packet and streams back whatever reply (if
+// any) arrives within the listen window, ending in "timeout", "done", or
+// "error".
+func (r *Router) streamPacketSend(w http.ResponseWriter, req *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "Streaming responses are not supported.", nil)
+		return
+	}
+
+	query := req.URL.Query()
+	input := service.PacketSendRequest{
+		Interface: query.Get("interface"),
+		Protocol:  query.Get("protocol"),
+		DstIP:     query.Get("dstIp"),
+		DstPort:   intQuery(req, "dstPort", 0),
+		SrcPort:   intQuery(req, "srcPort", 0),
+		Payload:   query.Get("payload"),
+	}
+	if raw := strings.TrimSpace(query.Get("flags")); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				input.Flags = append(input.Flags, part)
+			}
+		}
+	}
+	if seq, err := strconv.ParseUint(query.Get("seq"), 10, 32); err == nil {
+		input.Seq = uint32(seq)
+	}
+	if ack, err := strconv.ParseUint(query.Get("ack"), 10, 32); err == nil {
+		input.Ack = uint32(ack)
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	events := make(chan service.SendEvent, 16)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.deps.PacketSenderService.SendAndListen(req.Context(), input, events)
+		close(events)
+	}()
+
+	for event := range events {
+		writeSSEEvent(w, event)
+		flusher.Flush()
+	}
+
+	if err := <-done; err != nil {
+		apiErr := apiErrorFromErr(err)
+		writeSSEEvent(w, service.SendEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
+		flusher.Flush()
+	}
+}
+
 func intQuery(req *http.Request, key string, fallback int) int {
 	value := strings.TrimSpace(req.URL.Query().Get(key))
 	if value == "" {

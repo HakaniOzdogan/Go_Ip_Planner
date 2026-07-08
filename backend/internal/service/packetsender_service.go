@@ -1,0 +1,297 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"net"
+	"strings"
+	"time"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+	"github.com/google/gopacket/pcap"
+
+	"go-ip-calculator/backend/internal/domain/subnet"
+)
+
+// sendReplyWindow is how long SendAndListen keeps listening for a reply
+// after injecting the packet — long enough for a same-LAN or internet round
+// trip, short enough that a silent target doesn't hang the request forever.
+const sendReplyWindow = 3 * time.Second
+
+// PacketSendRequest describes a single hand-built TCP/UDP packet to inject.
+// The source address is deliberately absent: it's always derived from
+// whichever interface is selected, never taken from client input, so this
+// can't be used to spoof a source address.
+type PacketSendRequest struct {
+	Interface string   `json:"interface"`
+	Protocol  string   `json:"protocol"` // "tcp" | "udp"
+	DstIP     string   `json:"dstIp"`
+	DstPort   int      `json:"dstPort"`
+	SrcPort   int      `json:"srcPort,omitempty"` // 0 = random ephemeral port
+	Flags     []string `json:"flags,omitempty"`   // TCP only: SYN, ACK, FIN, RST, PSH, URG
+	Seq       uint32   `json:"seq,omitempty"`     // 0 = random
+	Ack       uint32   `json:"ack,omitempty"`
+	Payload   string   `json:"payload,omitempty"`
+}
+
+// SendEvent is the SSE payload streamed back while a packet is sent and its
+// reply (if any) is awaited — same shape as CaptureEvent so the frontend can
+// reuse the same PacketInfo rendering it already has for Packet Capture.
+type SendEvent struct {
+	Type    string      `json:"type"` // "sent" | "reply" | "timeout" | "done" | "error"
+	Packet  *PacketInfo `json:"packet,omitempty"`
+	Code    string      `json:"code,omitempty"`
+	Message string      `json:"message,omitempty"`
+}
+
+type PacketSenderService struct{}
+
+func NewPacketSenderService() *PacketSenderService {
+	return &PacketSenderService{}
+}
+
+// SendAndListen resolves the next-hop MAC (the destination itself if it's on
+// the same subnet as the chosen interface, otherwise the default gateway),
+// injects one hand-built Ethernet frame, and then listens on the same
+// interface for a reply from the destination for sendReplyWindow before
+// giving up.
+func (s *PacketSenderService) SendAndListen(ctx context.Context, req PacketSendRequest, events chan<- SendEvent) error {
+	protocol := strings.ToLower(strings.TrimSpace(req.Protocol))
+	if protocol != "tcp" && protocol != "udp" {
+		return subnet.CodeError{Code: "INVALID_PROTOCOL", Err: errors.New("protocol must be tcp or udp")}
+	}
+	if strings.TrimSpace(req.Interface) == "" {
+		return subnet.CodeError{Code: "INVALID_INTERFACE", Err: errors.New("interface is required")}
+	}
+	dstIP := net.ParseIP(req.DstIP).To4()
+	if dstIP == nil {
+		return subnet.CodeError{Code: "INVALID_DST_IP", Err: errors.New("destination must be a valid IPv4 address")}
+	}
+	if req.DstPort < 1 || req.DstPort > 65535 {
+		return subnet.CodeError{Code: "INVALID_DST_PORT", Err: errors.New("destination port must be between 1 and 65535")}
+	}
+
+	srcMAC, srcIPNet, err := resolveInterfaceDetails(req.Interface)
+	if err != nil {
+		return subnet.CodeError{Code: "INTERFACE_UNAVAILABLE", Err: err}
+	}
+	srcIP := srcIPNet.IP.To4()
+	if srcIP == nil {
+		return subnet.CodeError{Code: "INTERFACE_UNAVAILABLE", Err: errors.New("selected interface has no IPv4 address")}
+	}
+
+	nextHopIP := req.DstIP
+	if !srcIPNet.Contains(dstIP) {
+		gateway, err := defaultGatewayFor(srcIP.String())
+		if err != nil {
+			return subnet.CodeError{Code: "GATEWAY_NOT_FOUND", Err: err}
+		}
+		nextHopIP = gateway
+	}
+
+	nextHopMAC, err := resolveMAC(ctx, nextHopIP)
+	if err != nil {
+		return subnet.CodeError{Code: "ARP_FAILED", Err: err}
+	}
+
+	srcPort := req.SrcPort
+	if srcPort == 0 {
+		srcPort = 1024 + rand.Intn(64511)
+	}
+
+	packetBytes, err := buildPacket(protocol, srcMAC, nextHopMAC, srcIP, dstIP, srcPort, req)
+	if err != nil {
+		return subnet.CodeError{Code: "PACKET_BUILD_FAILED", Err: err}
+	}
+
+	handle, err := pcap.OpenLive(req.Interface, captureSnapLen, capturePromisc, captureTimeout)
+	if err != nil {
+		return subnet.CodeError{Code: "CAPTURE_FAILED", Err: err}
+	}
+	defer handle.Close()
+
+	// Only the destination replying from its own IP/port back to ours counts
+	// as a reply — without this filter we'd also match our own outgoing
+	// packet, which already has a source host/port matching one side of a
+	// plain "host X and port Y" filter.
+	replyFilter := fmt.Sprintf("src host %s and src port %d and dst host %s and dst port %d",
+		req.DstIP, req.DstPort, srcIP.String(), srcPort)
+	if err := handle.SetBPFFilter(replyFilter); err != nil {
+		return subnet.CodeError{Code: "INVALID_FILTER", Err: err}
+	}
+
+	if err := handle.WritePacketData(packetBytes); err != nil {
+		return subnet.CodeError{Code: "SEND_FAILED", Err: err}
+	}
+
+	streams := newStreamTracker()
+	number := 1
+	sentPacket := gopacket.NewPacket(packetBytes, layers.LayerTypeEthernet, gopacket.Default)
+	events <- SendEvent{Type: "sent", Packet: decodePacket(number, sentPacket, streams)}
+
+	source := gopacket.NewPacketSource(handle, handle.LinkType())
+	packetChan := source.Packets()
+	deadline := time.NewTimer(sendReplyWindow)
+	defer deadline.Stop()
+
+	gotReply := false
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-deadline.C:
+			if gotReply {
+				events <- SendEvent{Type: "done"}
+			} else {
+				events <- SendEvent{Type: "timeout", Message: "No reply received within 3 seconds."}
+			}
+			return nil
+		case packet, ok := <-packetChan:
+			if !ok {
+				events <- SendEvent{Type: "done"}
+				return nil
+			}
+			number++
+			gotReply = true
+			events <- SendEvent{Type: "reply", Packet: decodePacket(number, packet, streams)}
+		}
+	}
+}
+
+// resolveInterfaceDetails correlates a pcap device (identified by the name
+// pcap.FindAllDevs returns, e.g. Windows's \Device\NPF_{GUID}) with its
+// stdlib net.Interface counterpart by matching IPv4 addresses — pcap never
+// exposes a MAC address or subnet mask itself, but net.Interface has both.
+func resolveInterfaceDetails(pcapDeviceName string) (net.HardwareAddr, *net.IPNet, error) {
+	devices, err := pcap.FindAllDevs()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var device *pcap.Interface
+	for i := range devices {
+		if devices[i].Name == pcapDeviceName {
+			device = &devices[i]
+			break
+		}
+	}
+	if device == nil {
+		return nil, nil, fmt.Errorf("interface not found: %s", pcapDeviceName)
+	}
+
+	deviceIPs := make(map[string]bool, len(device.Addresses))
+	for _, a := range device.Addresses {
+		if a.IP != nil {
+			deviceIPs[a.IP.String()] = true
+		}
+	}
+
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP.To4() == nil {
+				continue
+			}
+			if deviceIPs[ipNet.IP.String()] {
+				return iface.HardwareAddr, ipNet, nil
+			}
+		}
+	}
+
+	return nil, nil, fmt.Errorf("could not resolve MAC address/subnet for interface: %s", pcapDeviceName)
+}
+
+// resolveMAC looks up ip in the OS's ARP cache; if it isn't there yet (this
+// machine has never talked to it), pingHost nudges the OS into resolving it
+// itself, then the cache is read again.
+func resolveMAC(ctx context.Context, ip string) (net.HardwareAddr, error) {
+	if mac, ok := loadARPTable()[ip]; ok {
+		return net.ParseMAC(mac)
+	}
+	pingHost(ctx, ip)
+	if mac, ok := loadARPTable()[ip]; ok {
+		return net.ParseMAC(mac)
+	}
+	return nil, fmt.Errorf("could not resolve MAC address for %s", ip)
+}
+
+func buildPacket(protocol string, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP, srcPort int, req PacketSendRequest) ([]byte, error) {
+	eth := &layers.Ethernet{
+		SrcMAC:       srcMAC,
+		DstMAC:       dstMAC,
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+	ip := &layers.IPv4{
+		Version:  4,
+		IHL:      5,
+		TTL:      64,
+		Id:       uint16(rand.Intn(65536)),
+		SrcIP:    srcIP,
+		DstIP:    dstIP,
+		Protocol: layers.IPProtocolUDP,
+	}
+
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{ComputeChecksums: true, FixLengths: true}
+	payload := gopacket.Payload([]byte(req.Payload))
+
+	if protocol == "tcp" {
+		ip.Protocol = layers.IPProtocolTCP
+		seq := req.Seq
+		if seq == 0 {
+			seq = rand.Uint32()
+		}
+		tcp := &layers.TCP{
+			SrcPort: layers.TCPPort(srcPort),
+			DstPort: layers.TCPPort(req.DstPort),
+			Seq:     seq,
+			Ack:     req.Ack,
+			Window:  65535,
+			SYN:     hasFlag(req.Flags, "SYN"),
+			ACK:     hasFlag(req.Flags, "ACK"),
+			FIN:     hasFlag(req.Flags, "FIN"),
+			RST:     hasFlag(req.Flags, "RST"),
+			PSH:     hasFlag(req.Flags, "PSH"),
+			URG:     hasFlag(req.Flags, "URG"),
+		}
+		if err := tcp.SetNetworkLayerForChecksum(ip); err != nil {
+			return nil, err
+		}
+		if err := gopacket.SerializeLayers(buf, opts, eth, ip, tcp, payload); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
+
+	udp := &layers.UDP{
+		SrcPort: layers.UDPPort(srcPort),
+		DstPort: layers.UDPPort(req.DstPort),
+	}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		return nil, err
+	}
+	if err := gopacket.SerializeLayers(buf, opts, eth, ip, udp, payload); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func hasFlag(flags []string, name string) bool {
+	for _, f := range flags {
+		if strings.EqualFold(f, name) {
+			return true
+		}
+	}
+	return false
+}

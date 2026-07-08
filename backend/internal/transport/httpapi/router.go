@@ -17,6 +17,7 @@ type Dependencies struct {
 	NetworkScanService   *service.NetworkScanService
 	SslCheckService      *service.SslCheckService
 	PacketCaptureService *service.PacketCaptureService
+	PacketSenderService  *service.PacketSenderService
 	AllowedOrigins       []string
 }
 
@@ -136,6 +137,14 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// GET + query params because EventSource can't send a POST body.
 	if path == "/api/v1/packet-capture/stream" && req.Method == http.MethodGet {
 		r.streamPacketCapture(w, req)
+		return
+	}
+
+	// Packet Sender: same GET+query-param SSE shape as the capture stream —
+	// one request both injects the packet and streams back whatever reply
+	// (if any) arrives within the listen window.
+	if path == "/api/v1/packet-sender/send" && req.Method == http.MethodGet {
+		r.streamPacketSend(w, req)
 		return
 	}
 

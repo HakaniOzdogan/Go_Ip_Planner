@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, GitCompare, History, Lock, Network, Plug, Radar, Radio, ServerCog } from '@lucide/vue'
+import { Activity, GitCompare, History, Lock, Network, Plug, Radar, Radio, Send, ServerCog } from '@lucide/vue'
 import CalculatorForm from './components/CalculatorForm.vue'
 import ResultSummary from './components/ResultSummary.vue'
 import SubnetTable from './components/SubnetTable.vue'
@@ -19,6 +19,8 @@ import SslChecker from './components/SslChecker.vue'
 import SslCheckerInfo from './components/SslCheckerInfo.vue'
 import PacketCapture from './components/PacketCapture.vue'
 import PacketCaptureInfo from './components/PacketCaptureInfo.vue'
+import PacketSender from './components/PacketSender.vue'
+import PacketSenderInfo from './components/PacketSenderInfo.vue'
 import {
   calculateIp,
   getCalculation,
@@ -42,7 +44,9 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-const activeTab = ref<'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'packet-capture'>('calculator')
+const activeTab = ref<
+  'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'packet-capture' | 'packet-sender'
+>('calculator')
 
 // The Packet Capture panel caps its own height to whatever the notes
 // sidebar next to it naturally renders at, scrolling its own content
@@ -230,6 +234,15 @@ onMounted(async () => {
           <Radio :size="16" />
           <span>Packet Capture</span>
         </button>
+        <button
+          type="button"
+          class="tab-button"
+          :class="{ active: activeTab === 'packet-sender' }"
+          @click="activeTab = 'packet-sender'"
+        >
+          <Send :size="16" />
+          <span>Packet Sender</span>
+        </button>
       </nav>
 
       <div v-if="activeTab === 'calculator'" class="main-grid">
@@ -366,6 +379,19 @@ onMounted(async () => {
             <PacketCaptureInfo />
           </aside>
           <PacketCapture :max-height="packetCaptureSidebarHeight" />
+        </div>
+      </section>
+
+      <section v-if="activeTab === 'packet-sender'" class="tool-section">
+        <div class="section-heading">
+          <p class="eyebrow">Network Tools</p>
+          <h2>Packet Sender</h2>
+        </div>
+        <div class="tool-layout">
+          <aside class="tool-sidebar">
+            <PacketSenderInfo />
+          </aside>
+          <PacketSender />
         </div>
       </section>
     </section>

@@ -30,6 +30,7 @@ func main() {
 	networkScanService := service.NewNetworkScanService(portCheckService)
 	sslCheckService := service.NewSslCheckService()
 	packetCaptureService := service.NewPacketCaptureService()
+	packetSenderService := service.NewPacketSenderService()
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		CalculationService:   calculationService,
@@ -38,6 +39,7 @@ func main() {
 		NetworkScanService:   networkScanService,
 		SslCheckService:      sslCheckService,
 		PacketCaptureService: packetCaptureService,
+		PacketSenderService:  packetSenderService,
 		AllowedOrigins:       cfg.CORSAllowedOrigins,
 	})
 
