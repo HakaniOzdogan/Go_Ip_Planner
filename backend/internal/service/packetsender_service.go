@@ -247,6 +247,17 @@ func resolveMAC(ctx context.Context, ip string) (net.HardwareAddr, error) {
 	return nil, fmt.Errorf("could not resolve MAC address for %s", ip)
 }
 
+// Fixed header sizes for the packets this service builds: IPv4 without
+// options (IHL=5 -> 20 bytes), TCP without options (DataOffset=5 -> 20
+// bytes), and UDP's fixed 8-byte header. PacketSendRequest never carries IP
+// or TCP options, so these are constants rather than something computed
+// from the layers themselves.
+const (
+	ipv4HeaderLen = 20
+	tcpHeaderLen  = 20
+	udpHeaderLen  = 8
+)
+
 func buildPacket(protocol string, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP, srcPort int, req PacketSendRequest) ([]byte, error) {
 	eth := &layers.Ethernet{
 		SrcMAC:       srcMAC,
@@ -263,55 +274,67 @@ func buildPacket(protocol string, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP 
 		Protocol: layers.IPProtocolUDP,
 	}
 
-	// ComputeChecksums is deliberately left off: gopacket's own checksum
-	// helper (and SetNetworkLayerForChecksum) would do this math for us, but
-	// the checksum is computed by hand below instead. FixLengths still runs
-	// so the IP total length / TCP-UDP length fields are correct going into
-	// that hand-rolled checksum.
-	opts := gopacket.SerializeOptions{FixLengths: true}
-	payload := gopacket.Payload([]byte(req.Payload))
+	// Neither FixLengths nor ComputeChecksums is set: the IPv4/TCP/UDP length
+	// fields and the checksums are both computed by hand below instead of by
+	// gopacket.
+	opts := gopacket.SerializeOptions{}
+	payloadBytes := []byte(req.Payload)
+	payload := gopacket.Payload(payloadBytes)
 
 	if protocol == "tcp" {
 		ip.Protocol = layers.IPProtocolTCP
+		ip.Length = uint16(ipv4HeaderLen + tcpHeaderLen + len(payloadBytes))
 		seq := req.Seq
 		if seq == 0 {
 			seq = rand.Uint32()
 		}
 		tcp := &layers.TCP{
-			SrcPort: layers.TCPPort(srcPort),
-			DstPort: layers.TCPPort(req.DstPort),
-			Seq:     seq,
-			Ack:     req.Ack,
-			Window:  65535,
-			SYN:     hasFlag(req.Flags, "SYN"),
-			ACK:     hasFlag(req.Flags, "ACK"),
-			FIN:     hasFlag(req.Flags, "FIN"),
-			RST:     hasFlag(req.Flags, "RST"),
-			PSH:     hasFlag(req.Flags, "PSH"),
-			URG:     hasFlag(req.Flags, "URG"),
+			SrcPort:    layers.TCPPort(srcPort),
+			DstPort:    layers.TCPPort(req.DstPort),
+			Seq:        seq,
+			Ack:        req.Ack,
+			DataOffset: 5,
+			Window:     65535,
+			SYN:        hasFlag(req.Flags, "SYN"),
+			ACK:        hasFlag(req.Flags, "ACK"),
+			FIN:        hasFlag(req.Flags, "FIN"),
+			RST:        hasFlag(req.Flags, "RST"),
+			PSH:        hasFlag(req.Flags, "PSH"),
+			URG:        hasFlag(req.Flags, "URG"),
 		}
 
 		raw, err := serializeLayers(opts, eth, ip, tcp, payload)
 		if err != nil {
 			return nil, err
 		}
+		// gopacket's Ethernet layer pads any frame shorter than the 60-byte
+		// Ethernet minimum with trailing zeros, unconditionally — unrelated
+		// to FixLengths and not part of the TCP segment. Slicing to the
+		// segment length we declared in ip.Length keeps that padding out of
+		// the checksum input; raw[34:] would silently include it whenever
+		// the real segment came in under ~26 bytes.
+		segment := raw[34 : 34+tcpHeaderLen+len(payloadBytes)]
 		ip.Checksum = internetChecksum(raw[14:34])
-		tcp.Checksum = transportChecksum(layers.IPProtocolTCP, srcIP, dstIP, raw[34:])
+		tcp.Checksum = transportChecksum(layers.IPProtocolTCP, srcIP, dstIP, segment)
 
 		return serializeLayers(opts, eth, ip, tcp, payload)
 	}
 
+	ip.Length = uint16(ipv4HeaderLen + udpHeaderLen + len(payloadBytes))
 	udp := &layers.UDP{
 		SrcPort: layers.UDPPort(srcPort),
 		DstPort: layers.UDPPort(req.DstPort),
+		Length:  uint16(udpHeaderLen + len(payloadBytes)),
 	}
 
 	raw, err := serializeLayers(opts, eth, ip, udp, payload)
 	if err != nil {
 		return nil, err
 	}
+	// Same Ethernet-minimum-padding caveat as the TCP branch above.
+	segment := raw[34 : 34+udpHeaderLen+len(payloadBytes)]
 	ip.Checksum = internetChecksum(raw[14:34])
-	udp.Checksum = transportChecksum(layers.IPProtocolUDP, srcIP, dstIP, raw[34:])
+	udp.Checksum = transportChecksum(layers.IPProtocolUDP, srcIP, dstIP, segment)
 
 	return serializeLayers(opts, eth, ip, udp, payload)
 }
