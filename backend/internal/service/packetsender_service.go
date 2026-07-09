@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -262,8 +263,12 @@ func buildPacket(protocol string, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP 
 		Protocol: layers.IPProtocolUDP,
 	}
 
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{ComputeChecksums: true, FixLengths: true}
+	// ComputeChecksums is deliberately left off: gopacket's own checksum
+	// helper (and SetNetworkLayerForChecksum) would do this math for us, but
+	// the checksum is computed by hand below instead. FixLengths still runs
+	// so the IP total length / TCP-UDP length fields are correct going into
+	// that hand-rolled checksum.
+	opts := gopacket.SerializeOptions{FixLengths: true}
 	payload := gopacket.Payload([]byte(req.Payload))
 
 	if protocol == "tcp" {
@@ -285,26 +290,74 @@ func buildPacket(protocol string, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP 
 			PSH:     hasFlag(req.Flags, "PSH"),
 			URG:     hasFlag(req.Flags, "URG"),
 		}
-		if err := tcp.SetNetworkLayerForChecksum(ip); err != nil {
+
+		raw, err := serializeLayers(opts, eth, ip, tcp, payload)
+		if err != nil {
 			return nil, err
 		}
-		if err := gopacket.SerializeLayers(buf, opts, eth, ip, tcp, payload); err != nil {
-			return nil, err
-		}
-		return buf.Bytes(), nil
+		ip.Checksum = internetChecksum(raw[14:34])
+		tcp.Checksum = transportChecksum(layers.IPProtocolTCP, srcIP, dstIP, raw[34:])
+
+		return serializeLayers(opts, eth, ip, tcp, payload)
 	}
 
 	udp := &layers.UDP{
 		SrcPort: layers.UDPPort(srcPort),
 		DstPort: layers.UDPPort(req.DstPort),
 	}
-	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+
+	raw, err := serializeLayers(opts, eth, ip, udp, payload)
+	if err != nil {
 		return nil, err
 	}
-	if err := gopacket.SerializeLayers(buf, opts, eth, ip, udp, payload); err != nil {
+	ip.Checksum = internetChecksum(raw[14:34])
+	udp.Checksum = transportChecksum(layers.IPProtocolUDP, srcIP, dstIP, raw[34:])
+
+	return serializeLayers(opts, eth, ip, udp, payload)
+}
+
+func serializeLayers(opts gopacket.SerializeOptions, layerList ...gopacket.SerializableLayer) ([]byte, error) {
+	buf := gopacket.NewSerializeBuffer()
+	if err := gopacket.SerializeLayers(buf, opts, layerList...); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// internetChecksum implements the Internet checksum from RFC 1071: sum the
+// data as big-endian 16-bit words in one's complement arithmetic, fold any
+// carry-out back into the low 16 bits, then take the one's complement of the
+// result. It's used both for the IPv4 header checksum and, over a
+// pseudo-header, for the TCP/UDP checksum below.
+func internetChecksum(data []byte) uint16 {
+	var sum uint32
+	for i := 0; i+1 < len(data); i += 2 {
+		sum += uint32(data[i])<<8 | uint32(data[i+1])
+	}
+	if len(data)%2 == 1 {
+		sum += uint32(data[len(data)-1]) << 8
+	}
+	for sum > 0xffff {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	return ^uint16(sum)
+}
+
+// transportChecksum computes the TCP/UDP checksum over the IPv4
+// pseudo-header (source IP, destination IP, a zero byte, the protocol
+// number, and the segment length) followed by the segment itself, per
+// RFC 793 (TCP) / RFC 768 (UDP). segment must already have its checksum
+// field zeroed, which holds here because it's freshly serialized and the
+// checksum hasn't been assigned yet.
+func transportChecksum(protocol layers.IPProtocol, srcIP, dstIP net.IP, segment []byte) uint16 {
+	pseudoHeader := make([]byte, 12+len(segment))
+	copy(pseudoHeader[0:4], srcIP.To4())
+	copy(pseudoHeader[4:8], dstIP.To4())
+	pseudoHeader[8] = 0
+	pseudoHeader[9] = byte(protocol)
+	binary.BigEndian.PutUint16(pseudoHeader[10:12], uint16(len(segment)))
+	copy(pseudoHeader[12:], segment)
+	return internetChecksum(pseudoHeader)
 }
 
 // subnetBroadcast computes the directed broadcast address for ipNet (e.g.
