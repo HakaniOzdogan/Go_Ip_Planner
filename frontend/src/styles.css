@@ -1645,6 +1645,195 @@ th.sortable-th:hover {
   font-weight: 700;
 }
 
+.dns-form {
+  display: grid;
+  grid-template-columns: 1fr 140px auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.dns-domain-field,
+.dns-record-field {
+  margin: 0;
+}
+
+.dns-form .primary-button {
+  height: 40px;
+}
+
+.dns-summary {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.dns-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dns-query {
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.dns-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.dns-status.ok {
+  color: var(--green);
+}
+
+.dns-status.bad {
+  color: var(--red);
+}
+
+.dns-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.dns-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--green);
+  transition: width 0.3s ease;
+}
+
+.dns-progress-label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dns-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.dns-server-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.dns-server-card.resolved {
+  border-color: var(--green);
+}
+
+.dns-server-card.error,
+.dns-server-card.notFound {
+  border-color: var(--border);
+}
+
+.dns-server-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.dns-flag {
+  font-size: 22px;
+  line-height: 1;
+}
+
+.dns-server-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.dns-provider {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.dns-location {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dns-server-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dns-server-status.ok {
+  color: var(--green);
+}
+
+.dns-server-status.bad {
+  color: var(--red);
+}
+
+.dns-server-body {
+  min-height: 20px;
+}
+
+.dns-records {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dns-mono {
+  font-family: 'Consolas', 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.dns-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.dns-server-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.dns-duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .packet-capture {
   display: flex;
   flex-direction: column;

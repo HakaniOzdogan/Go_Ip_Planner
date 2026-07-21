@@ -29,6 +29,7 @@ func main() {
 	portCheckService := service.NewPortCheckService()
 	networkScanService := service.NewNetworkScanService(portCheckService)
 	sslCheckService := service.NewSslCheckService()
+	dnsCheckService := service.NewDnsCheckService()
 	packetCaptureService := service.NewPacketCaptureService()
 	packetSenderService := service.NewPacketSenderService()
 
@@ -38,6 +39,7 @@ func main() {
 		PortCheckService:     portCheckService,
 		NetworkScanService:   networkScanService,
 		SslCheckService:      sslCheckService,
+		DnsCheckService:      dnsCheckService,
 		PacketCaptureService: packetCaptureService,
 		PacketSenderService:  packetSenderService,
 		AllowedOrigins:       cfg.CORSAllowedOrigins,

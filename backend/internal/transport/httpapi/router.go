@@ -16,6 +16,7 @@ type Dependencies struct {
 	PortCheckService     *service.PortCheckService
 	NetworkScanService   *service.NetworkScanService
 	SslCheckService      *service.SslCheckService
+	DnsCheckService      *service.DnsCheckService
 	PacketCaptureService *service.PacketCaptureService
 	PacketSenderService  *service.PacketSenderService
 	AllowedOrigins       []string
@@ -117,6 +118,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	if path == "/api/v1/ssl-check" && req.Method == http.MethodPost {
 		r.checkSsl(w, req)
+		return
+	}
+
+	if path == "/api/v1/dns-check" && req.Method == http.MethodPost {
+		r.checkDns(w, req)
 		return
 	}
 

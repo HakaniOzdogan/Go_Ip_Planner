@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, GitCompare, History, Lock, Network, Plug, Radar, Radio, Send, ServerCog } from '@lucide/vue'
+import { Activity, GitCompare, Globe, History, Lock, Network, Plug, Radar, Radio, Send, ServerCog } from '@lucide/vue'
 import CalculatorForm from './components/CalculatorForm.vue'
 import ResultSummary from './components/ResultSummary.vue'
 import SubnetTable from './components/SubnetTable.vue'
@@ -17,6 +17,8 @@ import NetworkScanner from './components/NetworkScanner.vue'
 import NetworkScannerInfo from './components/NetworkScannerInfo.vue'
 import SslChecker from './components/SslChecker.vue'
 import SslCheckerInfo from './components/SslCheckerInfo.vue'
+import DnsChecker from './components/DnsChecker.vue'
+import DnsCheckerInfo from './components/DnsCheckerInfo.vue'
 import PacketCapture from './components/PacketCapture.vue'
 import PacketCaptureInfo from './components/PacketCaptureInfo.vue'
 import PacketSender from './components/PacketSender.vue'
@@ -44,7 +46,7 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-type TabName = 'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'packet-capture' | 'packet-sender'
+type TabName = 'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'dns-checker' | 'packet-capture' | 'packet-sender'
 const activeTab = ref<TabName>('calculator')
 
 // Tabs are shown/hidden with v-show (not v-if) so switching away from one
@@ -235,6 +237,15 @@ onMounted(async () => {
         <button
           type="button"
           class="tab-button"
+          :class="{ active: activeTab === 'dns-checker' }"
+          @click="activeTab = 'dns-checker'"
+        >
+          <Globe :size="16" />
+          <span>DNS Checker</span>
+        </button>
+        <button
+          type="button"
+          class="tab-button"
           :class="{ active: activeTab === 'packet-capture' }"
           @click="activeTab = 'packet-capture'"
         >
@@ -375,6 +386,19 @@ onMounted(async () => {
             <SslCheckerInfo />
           </aside>
           <SslChecker />
+        </div>
+      </section>
+
+      <section v-show="activeTab === 'dns-checker'" class="tool-section">
+        <div class="section-heading">
+          <p class="eyebrow">Network Tools</p>
+          <h2>DNS Checker</h2>
+        </div>
+        <div v-if="visitedTabs.has('dns-checker')" class="tool-layout">
+          <aside class="tool-sidebar">
+            <DnsCheckerInfo />
+          </aside>
+          <DnsChecker />
         </div>
       </section>
 
