@@ -1652,6 +1652,77 @@ th.sortable-th:hover {
   align-items: end;
 }
 
+.dns-record-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dns-map-wrap {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.dns-map-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.dns-map-land {
+  fill: #6fa3d8;
+  stroke: none;
+}
+
+.dns-map-pin {
+  fill: #f5a623;
+  stroke: #fff;
+  stroke-width: 1.5;
+  cursor: pointer;
+}
+
+.dns-map-pin.ok {
+  fill: var(--green);
+}
+
+.dns-map-pin.bad {
+  fill: var(--red);
+}
+
+.dns-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.dns-map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dns-map-legend-item.ok {
+  color: var(--green);
+}
+
+.dns-map-legend-item.bad {
+  color: var(--red);
+}
+
+.dns-map-legend-pin {
+  color: #f5a623;
+}
+
 .dns-domain-field,
 .dns-record-field {
   margin: 0;

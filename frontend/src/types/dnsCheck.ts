@@ -1,4 +1,4 @@
-export type DnsRecordType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS'
+export type DnsRecordType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'PTR' | 'SRV' | 'SOA' | 'CAA' | 'DS' | 'DNSKEY'
 
 export type DnsCheckRequest = {
   domain: string
@@ -12,10 +12,18 @@ export type DnsServerResult = {
   location: string
   countryCode: string
   server: string
+  lat: number
+  lon: number
   status: DnsServerStatus
   records?: string[]
   error?: string
   durationMs: number
+}
+
+// Used for the world map's pins, which need to render before any check has
+// run (no status yet) as well as after (resolved/notFound/error).
+export type DnsMapPin = Pick<DnsServerResult, 'provider' | 'location' | 'countryCode' | 'server' | 'lat' | 'lon'> & {
+  status?: DnsServerStatus
 }
 
 export type DnsCheckResult = {
