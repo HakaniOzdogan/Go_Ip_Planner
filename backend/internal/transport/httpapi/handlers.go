@@ -260,6 +260,21 @@ func (r *Router) checkDns(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+func (r *Router) lookupWhois(w http.ResponseWriter, req *http.Request) {
+	var input service.WhoisRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	response, err := r.deps.WhoisService.Lookup(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
 func (r *Router) listCaptureInterfaces(w http.ResponseWriter, req *http.Request) {
 	interfaces, err := r.deps.PacketCaptureService.ListInterfaces()
 	if err != nil {
