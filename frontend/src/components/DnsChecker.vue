@@ -3,24 +3,10 @@ import { computed, ref } from 'vue'
 import { CircleCheck, CircleX, Clock, Globe } from '@lucide/vue'
 import { checkDns, DnsCheckApiError } from '../services/dnsCheckApi'
 import DnsPropagationMap from './DnsPropagationMap.vue'
+import { dnsRecordTypeInfo, dnsRecordTypeOrder } from '../data/dnsRecordTypes'
 import type { DnsCheckResult, DnsMapPin, DnsRecordType, DnsServerResult } from '../types/dnsCheck'
 
-const recordTypes: DnsRecordType[] = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'PTR', 'SRV', 'SOA', 'TXT', 'CAA', 'DS', 'DNSKEY']
-
-const recordTypeNotes: Record<DnsRecordType, string> = {
-  A: 'Contains the IPv4 address info of the hostname.',
-  AAAA: 'Contains the IPv6 address info of the hostname.',
-  CNAME: 'Also known as alias record. Points the sub-domain to its domain, like pointing www.example.com to example.com.',
-  MX: "Contains the info where the domain's email should be routed to, and mail servers' priority.",
-  NS: 'Contains information about the authoritative name servers of a domain.',
-  PTR: 'Used in reverse IP lookup to map an IP address to a domain name — enter an IP address instead of a domain below.',
-  SRV: 'Specifies the location and configuration of a particular service (e.g. SIP, XMPP), letting clients discover and connect to it.',
-  SOA: 'The start of authority record — holds the zone\'s primary name server, admin contact, and refresh/retry/expire timers.',
-  TXT: 'Commonly used for other DNS record configurations, like SPF, DKIM, or domain verification strings.',
-  CAA: 'Used to assist in SSL validation by declaring which certificate authorities are allowed to issue certificates for a domain.',
-  DS: 'Delegation Signer — a DNSSEC record that holds the hash of a child zone\'s DNSKEY, maintaining the chain of trust.',
-  DNSKEY: 'Contains the public signing keys (Zone Signing Key and Key Signing Key) used to validate DNSSEC signatures.',
-}
+const recordTypes = dnsRecordTypeOrder
 
 const domain = ref('')
 const recordType = ref<DnsRecordType>('A')
@@ -108,7 +94,7 @@ function statusLabel(server: DnsServerResult): string {
       </button>
     </form>
 
-    <p class="dns-record-note">{{ recordTypeNotes[recordType] }}</p>
+    <p class="dns-record-note">{{ dnsRecordTypeInfo[recordType].short }}</p>
 
     <p v-if="error" class="inline-error">{{ error }}</p>
 
@@ -157,6 +143,12 @@ function statusLabel(server: DnsServerResult): string {
           <span class="dns-duration"><Clock :size="12" /> {{ server.durationMs }}ms</span>
         </div>
       </div>
+    </div>
+
+    <div v-if="result" class="dns-record-explainer">
+      <span class="dns-record-explainer-type">{{ result.recordType }} record</span>
+      <span class="dns-record-explainer-expansion">({{ dnsRecordTypeInfo[result.recordType].expansion }})</span>
+      <p class="dns-record-explainer-text">{{ dnsRecordTypeInfo[result.recordType].short }}</p>
     </div>
   </section>
 </template>

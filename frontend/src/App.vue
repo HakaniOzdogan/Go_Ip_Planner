@@ -19,6 +19,7 @@ import SslChecker from './components/SslChecker.vue'
 import SslCheckerInfo from './components/SslCheckerInfo.vue'
 import DnsChecker from './components/DnsChecker.vue'
 import DnsCheckerInfo from './components/DnsCheckerInfo.vue'
+import DnsRecordTypesReference from './components/DnsRecordTypesReference.vue'
 import PacketCapture from './components/PacketCapture.vue'
 import PacketCaptureInfo from './components/PacketCaptureInfo.vue'
 import PacketSender from './components/PacketSender.vue'
@@ -394,12 +395,13 @@ onMounted(async () => {
           <p class="eyebrow">Network Tools</p>
           <h2>DNS Checker</h2>
         </div>
-        <div v-if="visitedTabs.has('dns-checker')" class="tool-layout">
+        <div v-if="visitedTabs.has('dns-checker')" class="tool-layout dns-tool-layout">
           <aside class="tool-sidebar">
             <DnsCheckerInfo />
           </aside>
           <DnsChecker />
         </div>
+        <DnsRecordTypesReference v-if="visitedTabs.has('dns-checker')" />
       </section>
 
       <section v-show="activeTab === 'packet-capture'" class="tool-section">

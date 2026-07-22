@@ -1659,6 +1659,116 @@ th.sortable-th:hover {
   line-height: 1.5;
 }
 
+.dns-record-explainer {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.dns-record-explainer-type {
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.dns-record-explainer-expansion {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dns-record-explainer-text {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.dns-record-ref-intro {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dns-record-h-panel {
+  margin-top: 20px;
+}
+
+.dns-record-h-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.dns-record-h-card {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.dns-record-ref-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dns-record-ref-type {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
+.dns-record-ref-expansion {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dns-record-ref-short {
+  margin: 8px 0 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.dns-record-ref-long {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.dns-tool-layout {
+  align-items: stretch;
+}
+
+.dns-tool-layout .tool-sidebar {
+  display: flex;
+  flex-direction: column;
+}
+
+.dns-tool-layout .dns-notes-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.dns-tool-layout .dns-notes-panel .info-list {
+  flex: 1;
+}
+
 .dns-map-wrap {
   margin-top: 14px;
   padding: 12px;
