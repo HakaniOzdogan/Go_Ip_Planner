@@ -286,6 +286,23 @@ button:disabled {
   box-shadow: 0 0 0 3px rgba(31, 138, 91, 0.15);
 }
 
+.field textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  outline: none;
+  background: #fbfcfa;
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+
+.field textarea:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(31, 138, 91, 0.15);
+}
+
 .field select {
   width: 100%;
   min-height: 42px;
@@ -2368,4 +2385,93 @@ th.sortable-th:hover {
   50% {
     box-shadow: 0 0 0 4px rgba(31, 138, 91, 0);
   }
+}
+
+.mail-scan-row {
+  align-items: end;
+  margin-bottom: 12px;
+}
+
+.mail-host-field {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.mail-port-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.mail-port-chip {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.mail-port-chip.open {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.mail-port-chip.closed,
+.mail-port-chip.filtered {
+  color: var(--red);
+}
+
+.mail-form {
+  margin-top: 4px;
+}
+
+.mail-result-banner {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.mail-result-banner.ok {
+  color: var(--green);
+}
+
+.mail-result-banner.bad {
+  color: var(--red);
+}
+
+.mail-conversation {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mail-step {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.mail-step-command {
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.mail-step-response {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--muted);
 }

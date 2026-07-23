@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, GitCompare, Globe, History, Lock, Network, Plug, Radar, Radio, Search, Send, ServerCog } from '@lucide/vue'
+import { Activity, GitCompare, Globe, History, Lock, Mail, Network, Plug, Radar, Radio, Search, Send, ServerCog } from '@lucide/vue'
 import CalculatorForm from './components/CalculatorForm.vue'
 import ResultSummary from './components/ResultSummary.vue'
 import SubnetTable from './components/SubnetTable.vue'
@@ -26,6 +26,8 @@ import PacketCapture from './components/PacketCapture.vue'
 import PacketCaptureInfo from './components/PacketCaptureInfo.vue'
 import PacketSender from './components/PacketSender.vue'
 import PacketSenderInfo from './components/PacketSenderInfo.vue'
+import MailSender from './components/MailSender.vue'
+import MailSenderInfo from './components/MailSenderInfo.vue'
 import {
   calculateIp,
   getCalculation,
@@ -49,7 +51,7 @@ const historyLoading = ref(false)
 const errorMessage = ref('')
 const selectedSubnetIndex = ref<number | null>(0)
 
-type TabName = 'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'dns-checker' | 'whois-checker' | 'packet-capture' | 'packet-sender'
+type TabName = 'calculator' | 'port-checker' | 'network-scanner' | 'ssl-checker' | 'dns-checker' | 'whois-checker' | 'packet-capture' | 'packet-sender' | 'mail-sender'
 const activeTab = ref<TabName>('calculator')
 
 // Tabs are shown/hidden with v-show (not v-if) so switching away from one
@@ -273,6 +275,15 @@ onMounted(async () => {
           <Send :size="16" />
           <span>Packet Sender</span>
         </button>
+        <button
+          type="button"
+          class="tab-button"
+          :class="{ active: activeTab === 'mail-sender' }"
+          @click="activeTab = 'mail-sender'"
+        >
+          <Mail :size="16" />
+          <span>Mail Sender</span>
+        </button>
       </nav>
 
       <div v-show="activeTab === 'calculator'" class="main-grid">
@@ -451,6 +462,19 @@ onMounted(async () => {
             <PacketSenderInfo />
           </aside>
           <PacketSender />
+        </div>
+      </section>
+
+      <section v-show="activeTab === 'mail-sender'" class="tool-section">
+        <div class="section-heading">
+          <p class="eyebrow">Network Tools</p>
+          <h2>Mail Sender</h2>
+        </div>
+        <div v-if="visitedTabs.has('mail-sender')" class="tool-layout">
+          <aside class="tool-sidebar">
+            <MailSenderInfo />
+          </aside>
+          <MailSender />
         </div>
       </section>
     </section>

@@ -31,6 +31,7 @@ func main() {
 	sslCheckService := service.NewSslCheckService()
 	dnsCheckService := service.NewDnsCheckService()
 	whoisService := service.NewWhoisService()
+	mailSenderService := service.NewMailSenderService()
 	packetCaptureService := service.NewPacketCaptureService()
 	packetSenderService := service.NewPacketSenderService()
 
@@ -42,6 +43,7 @@ func main() {
 		SslCheckService:      sslCheckService,
 		DnsCheckService:      dnsCheckService,
 		WhoisService:         whoisService,
+		MailSenderService:    mailSenderService,
 		PacketCaptureService: packetCaptureService,
 		PacketSenderService:  packetSenderService,
 		AllowedOrigins:       cfg.CORSAllowedOrigins,

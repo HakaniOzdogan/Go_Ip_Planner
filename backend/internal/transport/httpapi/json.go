@@ -116,6 +116,12 @@ func messageForCode(code string) string {
 		return "Could not open this interface for capture — check that it's still connected, or try running the backend as Administrator."
 	case "INVALID_FILTER":
 		return "Invalid capture filter syntax."
+	case "SMTP_CONNECT_FAILED":
+		return "Could not connect to this mail server on the given port."
+	case "INVALID_EMAIL":
+		return "Enter a valid email address."
+	case "INVALID_AUTH":
+		return "Enter both a username and a password to authenticate, or leave both blank to skip login."
 	default:
 		return "Request is invalid."
 	}
