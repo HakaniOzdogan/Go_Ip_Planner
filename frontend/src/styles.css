@@ -1730,81 +1730,87 @@ th.sortable-th:hover {
   color: var(--muted);
 }
 
-.whois-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px;
-  margin-top: 14px;
-}
-
-.whois-summary-card {
+.whois-section {
+  margin-top: 16px;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface-subtle);
 }
 
-.whois-summary-card-wide {
-  grid-column: 1 / -1;
-}
-
-.whois-summary-label {
+.whois-section-title {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--muted);
-  font-size: 11px;
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.02em;
 }
 
-.whois-summary-value {
-  margin-top: 6px;
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 800;
-}
-
-.whois-summary-sub {
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.whois-summary-link {
-  display: block;
-  margin-top: 4px;
+.whois-ttl-badge {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--green-soft);
   color: var(--green);
-  font-size: 12px;
-  font-weight: 600;
-  word-break: break-all;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: none;
+  letter-spacing: normal;
 }
 
-.whois-date-list {
+.whois-field-list {
   display: grid;
-  gap: 6px;
-  margin: 8px 0 0;
+  gap: 8px;
+  margin: 10px 0 0;
 }
 
-.whois-date-list div {
-  display: flex;
-  justify-content: space-between;
+.whois-field-list div {
+  display: grid;
+  grid-template-columns: 120px 1fr;
   gap: 10px;
 }
 
-.whois-date-list dt {
+.whois-field-list dt {
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
 }
 
-.whois-date-list dd {
+.whois-field-list dd {
   margin: 0;
   color: var(--ink);
   font-size: 12px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.whois-field-list dd a {
+  color: var(--green);
+}
+
+.whois-privacy-note {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.whois-dnssec {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.whois-dnssec strong {
+  color: var(--ink);
 }
 
 .whois-tag-list {

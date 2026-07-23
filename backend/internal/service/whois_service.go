@@ -21,20 +21,49 @@ type WhoisRequest struct {
 	Domain string `json:"domain"`
 }
 
+// WhoisContact holds one of the three contact roles a WHOIS record can
+// carry — Registrant (who the domain belongs to), Admin, and Tech. ICANN's
+// registrar agreement standardizes these field names for gTLDs; ccTLD
+// registries vary, but this is the shape the vast majority publish in.
+type WhoisContact struct {
+	Name         string `json:"name,omitempty"`
+	Organization string `json:"organization,omitempty"`
+	Street       string `json:"street,omitempty"`
+	City         string `json:"city,omitempty"`
+	State        string `json:"state,omitempty"`
+	PostalCode   string `json:"postalCode,omitempty"`
+	Country      string `json:"country,omitempty"`
+	Phone        string `json:"phone,omitempty"`
+	Fax          string `json:"fax,omitempty"`
+	Email        string `json:"email,omitempty"`
+}
+
+// IsEmpty reports whether every field on this contact is blank — used to
+// decide whether an Admin/Tech section is worth showing at all, since most
+// registries omit it entirely rather than send an empty block.
+func (c WhoisContact) IsEmpty() bool {
+	return c == WhoisContact{}
+}
+
 type WhoisResult struct {
-	Domain            string   `json:"domain"`
-	QueriedServers    []string `json:"queriedServers"`
-	Registrar         string   `json:"registrar,omitempty"`
-	RegistrarURL      string   `json:"registrarUrl,omitempty"`
-	CreationDate      string   `json:"creationDate,omitempty"`
-	UpdatedDate       string   `json:"updatedDate,omitempty"`
-	ExpiryDate        string   `json:"expiryDate,omitempty"`
-	RegistrantOrg     string   `json:"registrantOrg,omitempty"`
-	RegistrantCountry string   `json:"registrantCountry,omitempty"`
-	NameServers       []string `json:"nameServers,omitempty"`
-	Statuses          []string `json:"statuses,omitempty"`
-	Dnssec            string   `json:"dnssec,omitempty"`
-	Raw               string   `json:"raw"`
+	Domain              string       `json:"domain"`
+	QueriedServers      []string     `json:"queriedServers"`
+	Registrar           string       `json:"registrar,omitempty"`
+	RegistrarURL        string       `json:"registrarUrl,omitempty"`
+	RegistrarIanaID     string       `json:"registrarIanaId,omitempty"`
+	RegistrarAbuseEmail string       `json:"registrarAbuseEmail,omitempty"`
+	RegistrarAbusePhone string       `json:"registrarAbusePhone,omitempty"`
+	CreationDate        string       `json:"creationDate,omitempty"`
+	UpdatedDate         string       `json:"updatedDate,omitempty"`
+	ExpiryDate          string       `json:"expiryDate,omitempty"`
+	Registrant          WhoisContact `json:"registrant"`
+	Admin               WhoisContact `json:"admin"`
+	Tech                WhoisContact `json:"tech"`
+	NameServers         []string     `json:"nameServers,omitempty"`
+	Ttl                 string       `json:"ttl,omitempty"`
+	Statuses            []string     `json:"statuses,omitempty"`
+	Dnssec              string       `json:"dnssec,omitempty"`
+	Raw                 string       `json:"raw"`
 }
 
 type WhoisService struct{}
@@ -156,6 +185,97 @@ func extractRegistrarWhoisServer(resp string) string {
 	return server
 }
 
+// contactRolePrefixes maps a WHOIS label's leading word(s) to which contact
+// block it belongs to — e.g. "Registrant Organization" and "Admin Email"
+// both carry a role prefix followed by one of the fields below.
+var contactRolePrefixes = []struct {
+	prefix string
+	role   string
+}{
+	{"registrant ", "registrant"},
+	{"admin ", "admin"},
+	{"administrative ", "admin"},
+	{"tech ", "tech"},
+	{"technical ", "tech"},
+}
+
+// classifyContactField splits a lowercased WHOIS key like "registrant
+// postal code" into its role ("registrant") and remaining field name
+// ("postal code"), so the caller can route it into the right WhoisContact.
+func classifyContactField(key string) (role, field string, ok bool) {
+	for _, p := range contactRolePrefixes {
+		if rest, ok := strings.CutPrefix(key, p.prefix); ok {
+			return p.role, strings.TrimSpace(rest), true
+		}
+	}
+	return "", "", false
+}
+
+func contactForRole(result *WhoisResult, role string) *WhoisContact {
+	switch role {
+	case "registrant":
+		return &result.Registrant
+	case "admin":
+		return &result.Admin
+	case "tech":
+		return &result.Tech
+	default:
+		return nil
+	}
+}
+
+// applyContactField fills in one field of a contact block. Multiple
+// "Street" lines are common (street, street 2, street 3) and are joined
+// rather than overwritten; every other field keeps only the first value
+// seen, since a repeated label after that is usually the same data restated
+// by a later hop in the referral chain.
+func applyContactField(contact *WhoisContact, field, value string) {
+	switch field {
+	case "name":
+		if contact.Name == "" {
+			contact.Name = value
+		}
+	case "organization", "org":
+		if contact.Organization == "" {
+			contact.Organization = value
+		}
+	case "street", "street address":
+		if contact.Street == "" {
+			contact.Street = value
+		} else {
+			contact.Street += ", " + value
+		}
+	case "city":
+		if contact.City == "" {
+			contact.City = value
+		}
+	case "state/province", "state", "province":
+		if contact.State == "" {
+			contact.State = value
+		}
+	case "postal code", "zip", "zip code":
+		if contact.PostalCode == "" {
+			contact.PostalCode = value
+		}
+	case "country":
+		if contact.Country == "" {
+			contact.Country = value
+		}
+	case "phone", "phone number":
+		if contact.Phone == "" {
+			contact.Phone = value
+		}
+	case "fax", "fax number":
+		if contact.Fax == "" {
+			contact.Fax = value
+		}
+	case "email":
+		if contact.Email == "" {
+			contact.Email = value
+		}
+	}
+}
+
 // parseWhoisFields does a best-effort line-by-line parse of raw WHOIS text.
 // There is no standardized WHOIS schema — every registry/registrar formats
 // its response differently — so this matches against the handful of label
@@ -180,6 +300,13 @@ func parseWhoisFields(raw string) WhoisResult {
 			continue
 		}
 
+		if role, field, ok := classifyContactField(key); ok {
+			if contact := contactForRole(&result, role); contact != nil {
+				applyContactField(contact, field, value)
+			}
+			continue
+		}
+
 		switch key {
 		case "registrar":
 			if result.Registrar == "" {
@@ -188,6 +315,18 @@ func parseWhoisFields(raw string) WhoisResult {
 		case "registrar url":
 			if result.RegistrarURL == "" {
 				result.RegistrarURL = value
+			}
+		case "registrar iana id":
+			if result.RegistrarIanaID == "" {
+				result.RegistrarIanaID = value
+			}
+		case "registrar abuse contact email":
+			if result.RegistrarAbuseEmail == "" {
+				result.RegistrarAbuseEmail = value
+			}
+		case "registrar abuse contact phone":
+			if result.RegistrarAbusePhone == "" {
+				result.RegistrarAbusePhone = value
 			}
 		case "creation date", "created date", "created on", "domain registration date", "registered on", "registered":
 			if result.CreationDate == "" {
@@ -201,16 +340,8 @@ func parseWhoisFields(raw string) WhoisResult {
 			if result.ExpiryDate == "" {
 				result.ExpiryDate = value
 			}
-		case "registrant organization", "registrant org", "org":
-			if result.RegistrantOrg == "" {
-				result.RegistrantOrg = value
-			}
-		case "registrant country", "country":
-			if result.RegistrantCountry == "" {
-				result.RegistrantCountry = value
-			}
 		case "name server", "nserver", "nameserver", "nameservers":
-			ns := strings.ToLower(strings.TrimSuffix(value, "."))
+			ns := strings.ToLower(strings.TrimSuffix(strings.Fields(value)[0], "."))
 			if !seenNS[ns] {
 				seenNS[ns] = true
 				result.NameServers = append(result.NameServers, ns)
@@ -223,6 +354,10 @@ func parseWhoisFields(raw string) WhoisResult {
 		case "dnssec":
 			if result.Dnssec == "" {
 				result.Dnssec = value
+			}
+		case "ttl", "domain ttl", "nserver ttl":
+			if result.Ttl == "" {
+				result.Ttl = value
 			}
 		}
 	}
