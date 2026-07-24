@@ -22,6 +22,7 @@ type Dependencies struct {
 	MailReceiverService  *service.MailReceiverService
 	FirewallService      *service.FirewallService
 	IDSService           *service.IDSService
+	BulkPortAuditService *service.BulkPortAuditService
 	PacketCaptureService *service.PacketCaptureService
 	PacketSenderService  *service.PacketSenderService
 	AllowedOrigins       []string
@@ -182,6 +183,18 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// disconnecting closes it.
 	if path == "/api/v1/ids/stream" && req.Method == http.MethodGet {
 		r.streamIDS(w, req)
+		return
+	}
+
+	if path == "/api/v1/bulk-audit/jobs" && req.Method == http.MethodPost {
+		r.createBulkAuditJob(w, req)
+		return
+	}
+
+	// .../bulk-audit/jobs/{id}/stream — same path-tail dispatch as
+	// ip-calculations/{id}(/export).
+	if strings.HasPrefix(path, "/api/v1/bulk-audit/jobs/") {
+		r.bulkAuditJobByID(w, req, strings.TrimPrefix(path, "/api/v1/bulk-audit/jobs/"))
 		return
 	}
 

@@ -435,6 +435,68 @@ func (r *Router) streamIDS(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+func (r *Router) createBulkAuditJob(w http.ResponseWriter, req *http.Request) {
+	var input service.BulkPortAuditRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	jobID, targetCount, portsTotal, err := r.deps.BulkPortAuditService.CreateJob(input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jobId":       jobID,
+		"targetCount": targetCount,
+		"portsTotal":  portsTotal,
+	})
+}
+
+// bulkAuditJobByID handles .../bulk-audit/jobs/{id}/stream — the only
+// sub-route a job currently has, kept as a path-tail dispatch (like
+// mailSessionByID) for consistency with the rest of this router.
+func (r *Router) bulkAuditJobByID(w http.ResponseWriter, req *http.Request, tail string) {
+	parts := strings.Split(tail, "/")
+	id := parts[0]
+
+	if id == "" || len(parts) != 2 || parts[1] != "stream" || req.Method != http.MethodGet {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Endpoint not found.", nil)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "Streaming responses are not supported.", nil)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	events := make(chan service.BulkAuditEvent, 128)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.deps.BulkPortAuditService.RunJob(req.Context(), id, events)
+		close(events)
+	}()
+
+	for event := range events {
+		writeSSEEvent(w, event)
+		flusher.Flush()
+	}
+
+	if err := <-done; err != nil {
+		apiErr := apiErrorFromErr(err)
+		writeSSEEvent(w, service.BulkAuditEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
+		flusher.Flush()
+	}
+}
+
 func (r *Router) listCaptureInterfaces(w http.ResponseWriter, req *http.Request) {
 	interfaces, err := r.deps.PacketCaptureService.ListInterfaces()
 	if err != nil {

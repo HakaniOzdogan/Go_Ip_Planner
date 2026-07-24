@@ -35,6 +35,7 @@ func main() {
 	mailReceiverService := service.NewMailReceiverService()
 	firewallService := service.NewFirewallService()
 	idsService := service.NewIDSService()
+	bulkPortAuditService := service.NewBulkPortAuditService(portCheckService)
 	packetCaptureService := service.NewPacketCaptureService()
 	packetSenderService := service.NewPacketSenderService()
 
@@ -50,6 +51,7 @@ func main() {
 		MailReceiverService:  mailReceiverService,
 		FirewallService:      firewallService,
 		IDSService:           idsService,
+		BulkPortAuditService: bulkPortAuditService,
 		PacketCaptureService: packetCaptureService,
 		PacketSenderService:  packetSenderService,
 		AllowedOrigins:       cfg.CORSAllowedOrigins,

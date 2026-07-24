@@ -134,6 +134,16 @@ func messageForCode(code string) string {
 		return "Firewall rule management is only supported on Windows."
 	case "FIREWALL_COMMAND_FAILED":
 		return "The firewall command failed to run — see the raw output for details."
+	case "TOO_MANY_TARGETS":
+		return "Too many target IP addresses in a single audit."
+	case "JOB_NOT_FOUND":
+		return "This audit job no longer exists — create a new one."
+	case "INVALID_PORT_MODE":
+		return "portMode must be \"common\" or \"full\", and origin must be \"local\" or \"ssh\"."
+	case "SSH_CONNECT_FAILED":
+		return "Could not connect to the SSH server — check the host, port, and that it's reachable."
+	case "SSH_AUTH_FAILED":
+		return "SSH authentication failed — check the username, password/key, and auth mode."
 	default:
 		return "Request is invalid."
 	}

@@ -2466,6 +2466,82 @@ th.sortable-th:hover {
   margin-top: 18px;
 }
 
+.audit-devices,
+.audit-json-import,
+.audit-report {
+  margin-bottom: 18px;
+}
+
+.audit-device-card {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.audit-device-card .field-row {
+  grid-template-columns: 1fr 1fr 1fr auto;
+  align-items: end;
+}
+
+.audit-remove-device {
+  height: 42px;
+}
+
+.audit-ip-row {
+  margin-bottom: 8px;
+}
+
+.audit-json-import textarea {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fbfcfa;
+  color: var(--ink);
+  font-family: 'Consolas', 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
+}
+
+.audit-report-dealer {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.audit-report-dealer h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.audit-report-customer {
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.audit-report-customer .receiver-mail-head {
+  cursor: pointer;
+}
+
+.audit-report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.audit-report-table th,
+.audit-report-table td {
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+}
+
 .receiver-address-card,
 .receiver-firewall-card {
   margin-bottom: 16px;
