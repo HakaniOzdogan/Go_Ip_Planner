@@ -2503,6 +2503,99 @@ th.sortable-th:hover {
   margin-top: 10px;
 }
 
+.ids-stats-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.ids-stats-row .stat-tile {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.ids-stats-row .stat-tile.alert {
+  border-color: var(--amber, #b8860b);
+}
+
+.stat-num {
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.stat-label {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ids-alert-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.ids-alert-card.high {
+  border-left-color: var(--red);
+}
+
+.ids-alert-card.medium {
+  border-left-color: #b8860b;
+}
+
+.ids-alert-card.low {
+  border-left-color: var(--muted);
+}
+
+.ids-alert-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ids-alert-head .receiver-bubble-time {
+  margin-left: auto;
+}
+
+.ids-severity-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.ids-severity-badge.high {
+  background: var(--red-soft, #fbe9ea);
+  color: var(--red);
+}
+
+.ids-severity-badge.medium {
+  background: #f7edd9;
+  color: #9a6a12;
+}
+
+.ids-severity-badge.low {
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+
+.ids-alert-detail {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
 .receiver-mails-head {
   display: flex;
   align-items: center;
