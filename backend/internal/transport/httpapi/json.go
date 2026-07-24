@@ -122,6 +122,12 @@ func messageForCode(code string) string {
 		return "Enter a valid email address."
 	case "INVALID_AUTH":
 		return "Enter both a username and a password to authenticate, or leave both blank to skip login."
+	case "SESSION_NOT_FOUND":
+		return "This mail session no longer exists — start a new connection."
+	case "SESSION_EXPIRED":
+		return "This mail session expired from inactivity — start a new connection."
+	case "INVALID_STAGE":
+		return "That action isn't valid at the current step of the conversation."
 	default:
 		return "Request is invalid."
 	}

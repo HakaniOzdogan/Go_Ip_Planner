@@ -275,14 +275,42 @@ func (r *Router) lookupWhois(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (r *Router) sendMail(w http.ResponseWriter, req *http.Request) {
-	var input service.MailSendRequest
+func (r *Router) startMailSession(w http.ResponseWriter, req *http.Request) {
+	var input service.StartSessionRequest
 	if err := readJSON(req, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
 		return
 	}
 
-	response, err := r.deps.MailSenderService.Send(req.Context(), input)
+	response, err := r.deps.MailSenderService.StartSession(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// mailSessionByID handles .../mail-send/sessions/{id}/advance — the only
+// sub-route a session currently has, but kept as a path-tail dispatch (like
+// calculationByID) rather than a flat route so a future addition (e.g. an
+// explicit GET for session status) has somewhere to go.
+func (r *Router) mailSessionByID(w http.ResponseWriter, req *http.Request, tail string) {
+	parts := strings.Split(tail, "/")
+	id := parts[0]
+
+	if id == "" || len(parts) != 2 || parts[1] != "advance" || req.Method != http.MethodPost {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Endpoint not found.", nil)
+		return
+	}
+
+	var input service.AdvanceRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+	input.SessionID = id
+
+	response, err := r.deps.MailSenderService.Advance(req.Context(), input)
 	if err != nil {
 		handleError(w, err)
 		return

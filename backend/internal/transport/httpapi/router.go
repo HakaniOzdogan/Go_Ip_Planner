@@ -133,8 +133,16 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if path == "/api/v1/mail-send" && req.Method == http.MethodPost {
-		r.sendMail(w, req)
+	if path == "/api/v1/mail-send/sessions" && req.Method == http.MethodPost {
+		r.startMailSession(w, req)
+		return
+	}
+
+	// Everything under .../mail-send/sessions/{id}/... is handled by one
+	// function that inspects the remaining path segments itself, the same
+	// pattern as the ip-calculations/{id}(/export) branch above.
+	if strings.HasPrefix(path, "/api/v1/mail-send/sessions/") {
+		r.mailSessionByID(w, req, strings.TrimPrefix(path, "/api/v1/mail-send/sessions/"))
 		return
 	}
 

@@ -7,8 +7,12 @@ const notes = [
     detail: 'SMTP formunu doldurmadan önce hedef sunucunun 25/465/587/2525 gibi yaygın mail portlarından hangisinin gerçekten açık olduğunu görmek, "kapalı bir porta elle form doldurup zaman kaybetmeyi" önler.',
   },
   {
-    term: 'Konuşmanın adımları',
-    detail: 'EHLO (kendini tanıt, sunucu eskiyse HELO\'ya düşülür) → MAIL FROM (gönderen) → RCPT TO (alıcı) → DATA (başlıklar + gövde) → QUIT. Her adımın gönderilen komutu ve sunucunun ham yanıtı aynen gösterilir.',
+    term: 'Adım adım, onaylayarak ilerleme',
+    detail: 'Bağlandıktan sonra konuşma tek seferde otomatik akmaz — EHLO, AUTH, MAIL FROM, RCPT TO ve DATA\'nın her biri ayrı bir ekranda, sen o adımı tetikleyene kadar beklenir. Sunucu bir adımı reddederse orada durulur; istersen "İptal" ile bağlantıyı istediğin an kapatabilirsin. Başarılı DATA\'nın ardından QUIT otomatik gönderilir (bu kısımda onaylanacak bir karar yok, sadece bağlantı temizliği).',
+  },
+  {
+    term: 'Bağlantı 5 dakika sonra otomatik kapanır',
+    detail: 'Bir aşamada 5 dakikadan uzun süre işlem yapılmazsa sunucu tarafındaki oturum otomatik kapatılır ("session expired") — sekmeyi yarıda bırakıp gidersen açık bir bağlantı sonsuza dek beklemez.',
   },
   {
     term: 'Kimlik doğrulama (AUTH LOGIN)',

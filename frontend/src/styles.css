@@ -2431,6 +2431,25 @@ th.sortable-th:hover {
   margin-top: 4px;
 }
 
+.mail-stage-panel {
+  margin-top: 4px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.mail-stage-hint {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mail-abort-button {
+  margin-top: 10px;
+  color: var(--red);
+}
+
 .mail-result-banner {
   margin: 14px 0 0;
   padding: 10px 12px;

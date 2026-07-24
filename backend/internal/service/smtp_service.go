@@ -3,22 +3,26 @@ package service
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go-ip-calculator/backend/internal/domain/subnet"
 )
 
 const (
-	smtpDialTimeout = 5 * time.Second
-	smtpStepTimeout = 10 * time.Second
-	smtpMaxLineLen  = 8 * 1024
+	smtpDialTimeout        = 5 * time.Second
+	smtpStepTimeout        = 10 * time.Second
+	smtpMaxLineLen         = 8 * 1024
+	mailSessionIdleTimeout = 5 * time.Minute
 )
 
 // emailPattern is a deliberately loose, best-effort check — not full RFC
@@ -28,21 +32,36 @@ const (
 // ("user+tag@domain.com") and subdomains ("user@mail.example.com") pass.
 var emailPattern = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 
-type MailSendRequest struct {
+// Stage values name the one action a session is currently waiting on.
+// Advance rejects any request whose Action doesn't match the current
+// stage — the whole point of the interactive panel is that the user
+// decides, one confirmed step at a time, whether to continue.
+const (
+	stageEHLO     = "EHLO"
+	stageAUTH     = "AUTH"
+	stageMailFrom = "MAIL_FROM"
+	stageRcptTo   = "RCPT_TO"
+	stageData     = "DATA"
+)
+
+type StartSessionRequest struct {
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
 	HeloName string `json:"heloName"`
-	From     string `json:"from"`
-	To       string `json:"to"`
-	Subject  string `json:"subject"`
-	Body     string `json:"body"`
-	// Username/Password are optional — many internal relays accept mail
-	// from trusted networks without authentication. When both are blank,
-	// Send skips AUTH entirely; when only one is set, that's a user
-	// mistake (validateAuthCredentials rejects it) rather than "auth with
-	// an empty username" or similar silently-wrong behavior.
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
+}
+
+// AdvanceRequest carries whichever fields the current stage needs; fields
+// irrelevant to the stage the session is actually in are simply ignored
+// (e.g. Subject/Body only matter once Stage == DATA).
+type AdvanceRequest struct {
+	SessionID string `json:"sessionId"`
+	Action    string `json:"action"`
+	Username  string `json:"username,omitempty"`
+	Password  string `json:"password,omitempty"`
+	From      string `json:"from,omitempty"`
+	To        string `json:"to,omitempty"`
+	Subject   string `json:"subject,omitempty"`
+	Body      string `json:"body,omitempty"`
 }
 
 // MailStep records one exchange of the SMTP conversation: what this client
@@ -56,21 +75,122 @@ type MailStep struct {
 	Code     int    `json:"code"`
 }
 
-// MailSendResult carries the full transcript of a send attempt. Success and
-// FailedAt (rather than a Go error) are how a mid-conversation SMTP
-// rejection is reported — see Send's doc comment for why.
-type MailSendResult struct {
-	Host     string     `json:"host"`
-	Port     int        `json:"port"`
-	Steps    []MailStep `json:"steps"`
-	Success  bool       `json:"success"`
-	FailedAt string     `json:"failedAt,omitempty"`
+// SessionStepResult is returned by both StartSession and Advance. Steps
+// holds only what this one call produced — the frontend accumulates its
+// own running transcript across calls. Stage is the next action the
+// session is waiting on ("" once Done). Success/FailedAt (rather than a Go
+// error) are how a mid-conversation SMTP rejection is reported — see
+// Advance's doc comment for why.
+type SessionStepResult struct {
+	SessionID string     `json:"sessionId,omitempty"`
+	Steps     []MailStep `json:"steps"`
+	Stage     string     `json:"stage,omitempty"`
+	Done      bool       `json:"done"`
+	Success   bool       `json:"success"`
+	FailedAt  string     `json:"failedAt,omitempty"`
 }
 
-type MailSenderService struct{}
+// mailSession is one open, in-progress SMTP conversation. Its own mutex
+// guards the connection/reader/stage so two overlapping Advance calls on
+// the same session (a doubled click, a retried request) can't interleave
+// writes on the same socket.
+type mailSession struct {
+	mu           sync.Mutex
+	conn         net.Conn
+	reader       *bufio.Reader
+	heloName     string
+	from         string
+	to           string
+	stage        string
+	lastActivity time.Time
+	closed       bool
+}
+
+func (sess *mailSession) close() {
+	if sess.closed {
+		return
+	}
+	sess.closed = true
+	_ = sess.conn.Close()
+}
+
+// MailSenderService holds every in-progress mail session, keyed by a
+// random ID handed back to the caller. Unlike the rest of this package's
+// services, this one is stateful on purpose: an interactive, one-step-at-
+// a-time SMTP conversation only works if the TCP connection survives
+// between separate HTTP requests.
+type MailSenderService struct {
+	mu       sync.Mutex
+	sessions map[string]*mailSession
+}
 
 func NewMailSenderService() *MailSenderService {
-	return &MailSenderService{}
+	return &MailSenderService{sessions: make(map[string]*mailSession)}
+}
+
+// newSessionID returns a random, unguessable 32-character hex string — this
+// key is effectively a handle to an open (and possibly authenticated) TCP
+// connection, so it must not be something a caller could enumerate.
+func newSessionID() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func (s *MailSenderService) store(id string, sess *mailSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[id] = sess
+}
+
+func (s *MailSenderService) drop(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, id)
+}
+
+// takeSession looks up a session by ID, evicting it first if it's been
+// idle past mailSessionIdleTimeout — an abandoned browser tab shouldn't
+// keep a TCP connection (worse, an authenticated one) open forever, and
+// this project has no background sweeper goroutine, so eviction happens
+// lazily on the next access instead.
+func (s *MailSenderService) takeSession(id string) (*mailSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		return nil, subnet.CodeError{Code: "SESSION_NOT_FOUND", Err: errors.New("mail session not found")}
+	}
+	if time.Since(sess.lastActivity) > mailSessionIdleTimeout {
+		delete(s.sessions, id)
+		sess.mu.Lock()
+		sess.close()
+		sess.mu.Unlock()
+		return nil, subnet.CodeError{Code: "SESSION_EXPIRED", Err: errors.New("mail session expired from inactivity")}
+	}
+	return sess, nil
+}
+
+// stageAllowsAction is the whole ordering rule: a request's Action must
+// match what the session is actually waiting on. AUTH is the only stage
+// with two valid actions, since authenticating is optional.
+func stageAllowsAction(stage, action string) bool {
+	switch stage {
+	case stageEHLO:
+		return action == "EHLO"
+	case stageAUTH:
+		return action == "AUTH" || action == "SKIP_AUTH"
+	case stageMailFrom:
+		return action == "MAIL_FROM"
+	case stageRcptTo:
+		return action == "RCPT_TO"
+	case stageData:
+		return action == "DATA"
+	default:
+		return false
+	}
 }
 
 func validateEmail(value string) (string, error) {
@@ -138,11 +258,11 @@ func readSMTPReply(reader *bufio.Reader) (code int, text string, err error) {
 
 // smtpExchange renews the connection's deadline, optionally writes one
 // command line, and reads back the reply as a MailStep. The deadline is
-// renewed here rather than once for the whole conversation because a
-// multi-step SMTP exchange (EHLO → MAIL FROM → RCPT TO → DATA → body →
-// QUIT) run against a slow server or a large body would otherwise trip a
-// single global timeout partway through — each step gets its own budget
-// instead.
+// renewed here rather than once for the whole conversation because an
+// interactive, user-paced SMTP session (the user might sit on the AUTH or
+// DATA screen for a while before clicking "continue") would otherwise trip
+// a single global timeout while just waiting on the user — each step gets
+// its own fresh budget instead.
 func smtpExchange(conn net.Conn, reader *bufio.Reader, command string) (MailStep, error) {
 	if err := conn.SetDeadline(time.Now().Add(smtpStepTimeout)); err != nil {
 		return MailStep{}, err
@@ -159,180 +279,264 @@ func smtpExchange(conn net.Conn, reader *bufio.Reader, command string) (MailStep
 	return MailStep{Command: command, Response: text, Code: code}, nil
 }
 
-// Send dials the target host on the given port and walks it through a
-// plaintext SMTP conversation by hand — no net/smtp, no STARTTLS (this
-// client never upgrades the connection; a server that requires TLS may
-// reject MAIL FROM/RCPT TO/DATA after EHLO, which is expected and shown as
-// a normal failed step, not a bug).
-//
-// Return contract mirrors WhoisService.Lookup: failure before any real
-// protocol exchange happened (bad input, dial failure, greeting never
-// read) comes back as a Go error with no steps to show. Once the greeting
-// is read, the TCP/SMTP conversation is "live" — every following command's
-// outcome, success or rejection, is recorded in Steps and reported via
-// Success/FailedAt instead of error, because a server saying "550 Relay
-// denied" is a valid protocol answer, not a Go-level failure.
-func (s *MailSenderService) Send(ctx context.Context, req MailSendRequest) (MailSendResult, error) {
+// StartSession dials the target host on the given port and reads the
+// greeting — nothing more. Failure here (bad input, dial failure, greeting
+// never read) comes back as a plain Go error with no session created,
+// mirroring WhoisService.Lookup's failed-first-hop behavior. Once the
+// greeting is read, an interactive session exists: the caller drives it
+// forward one confirmed Advance call at a time.
+func (s *MailSenderService) StartSession(ctx context.Context, req StartSessionRequest) (SessionStepResult, error) {
 	host, err := validateHost(req.Host)
 	if err != nil {
-		return MailSendResult{}, err
+		return SessionStepResult{}, err
 	}
 	port, err := validatePort(req.Port)
 	if err != nil {
-		return MailSendResult{}, err
-	}
-	from, err := validateEmail(req.From)
-	if err != nil {
-		return MailSendResult{}, err
-	}
-	to, err := validateEmail(req.To)
-	if err != nil {
-		return MailSendResult{}, err
-	}
-	username, password, err := validateAuthCredentials(req.Username, req.Password)
-	if err != nil {
-		return MailSendResult{}, err
+		return SessionStepResult{}, err
 	}
 	heloName := strings.TrimSpace(req.HeloName)
 	if heloName == "" {
 		heloName = "localhost"
 	}
 
-	result := MailSendResult{Host: host, Port: port}
-
 	dialCtx, cancel := context.WithTimeout(ctx, smtpDialTimeout)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
-		return result, subnet.CodeError{Code: "SMTP_CONNECT_FAILED", Err: err}
+		return SessionStepResult{}, subnet.CodeError{Code: "SMTP_CONNECT_FAILED", Err: err}
 	}
-	defer conn.Close()
 
 	reader := bufio.NewReaderSize(conn, smtpMaxLineLen)
-
 	greeting, err := smtpExchange(conn, reader, "")
 	if err != nil {
-		return result, subnet.CodeError{Code: "SMTP_CONNECT_FAILED", Err: err}
+		_ = conn.Close()
+		return SessionStepResult{}, subnet.CodeError{Code: "SMTP_CONNECT_FAILED", Err: err}
 	}
-	result.Steps = append(result.Steps, greeting)
 	if greeting.Code >= 400 {
-		result.FailedAt = "CONNECT"
-		return result, nil
+		_ = conn.Close()
+		return SessionStepResult{Steps: []MailStep{greeting}, Done: true, FailedAt: "CONNECT"}, nil
 	}
 
-	// runStepDisplay executes one command, appends it under displayCommand
-	// (which may differ from the wire command — see the AUTH LOGIN block
-	// below, where the actual base64 credential is never shown), and
-	// reports whether the conversation should continue (2xx/3xx) or stop
-	// here (4xx/5xx). A transport-level error (connection dropped
-	// mid-conversation) is folded into a synthetic failed step rather than
-	// a Go error, since by this point the caller already has a real
-	// transcript worth showing.
-	runStepDisplay := func(label, wireCommand, displayCommand string) bool {
-		step, stepErr := smtpExchange(conn, reader, wireCommand)
+	id, err := newSessionID()
+	if err != nil {
+		_ = conn.Close()
+		return SessionStepResult{}, subnet.CodeError{Code: "SMTP_CONNECT_FAILED", Err: err}
+	}
+
+	sess := &mailSession{conn: conn, reader: reader, heloName: heloName, stage: stageEHLO, lastActivity: time.Now()}
+	s.store(id, sess)
+
+	return SessionStepResult{SessionID: id, Steps: []MailStep{greeting}, Stage: stageEHLO}, nil
+}
+
+// Advance executes exactly the one step the session is currently waiting
+// on. A validation error (bad email, mismatched AUTH fields) is returned
+// as a plain Go error without touching the session — the connection and
+// stage are untouched, so the user can just fix the field and retry. A
+// protocol-level rejection (4xx/5xx, or the connection dropping) is never
+// a Go error once the session exists — see StartSession's doc comment —
+// it's reported via Success/FailedAt, and the session is closed and
+// removed since there's no reason to keep a dead conversation open.
+func (s *MailSenderService) Advance(_ context.Context, req AdvanceRequest) (SessionStepResult, error) {
+	sess, err := s.takeSession(req.SessionID)
+	if err != nil {
+		return SessionStepResult{}, err
+	}
+
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+
+	if req.Action == "ABORT" {
+		sess.close()
+		s.drop(req.SessionID)
+		return SessionStepResult{Steps: []MailStep{}, Done: true}, nil
+	}
+
+	if !stageAllowsAction(sess.stage, req.Action) {
+		return SessionStepResult{}, subnet.CodeError{Code: "INVALID_STAGE", Err: fmt.Errorf("stage %q does not accept action %q", sess.stage, req.Action)}
+	}
+
+	// Steps starts as a non-nil empty slice (not the zero value's nil) so
+	// a call that produces no exchange at all — SKIP_AUTH — still
+	// marshals as steps:[] rather than steps:null, which JS can spread
+	// unconditionally on the receiving end.
+	result := SessionStepResult{Stage: sess.stage, Steps: []MailStep{}}
+
+	// runStepDisplay appends one exchange under displayCommand (which may
+	// differ from the wire command — see AUTH LOGIN below, where the
+	// actual base64 credential is never shown) and reports whether the
+	// conversation can continue (2xx/3xx) or must stop (4xx/5xx). A
+	// transport-level error is still recorded as a step so the caller has
+	// something to show, and is signaled back via the second return value.
+	runStepDisplay := func(wireCommand, displayCommand string) (bool, error) {
+		step, stepErr := smtpExchange(sess.conn, sess.reader, wireCommand)
 		if stepErr != nil {
-			result.Steps = append(result.Steps, MailStep{Command: displayCommand, Response: stepErr.Error(), Code: 0})
-			result.FailedAt = label
-			return false
+			result.Steps = append(result.Steps, MailStep{Command: displayCommand, Response: stepErr.Error()})
+			return false, stepErr
 		}
 		step.Command = displayCommand
 		result.Steps = append(result.Steps, step)
-		if step.Code >= 400 {
-			result.FailedAt = label
-			return false
-		}
-		return true
+		return step.Code < 400, nil
 	}
-	runStep := func(label, command string) bool {
-		return runStepDisplay(label, command, command)
+	runStep := func(command string) (bool, error) {
+		return runStepDisplay(command, command)
 	}
-
-	ehloStep, err := smtpExchange(conn, reader, "EHLO "+heloName)
-	if err != nil {
-		result.Steps = append(result.Steps, MailStep{Command: "EHLO " + heloName, Response: err.Error(), Code: 0})
-		result.FailedAt = "EHLO"
+	fail := func(label string) (SessionStepResult, error) {
+		result.FailedAt = label
+		result.Done = true
+		result.Stage = ""
+		sess.close()
+		s.drop(req.SessionID)
 		return result, nil
 	}
-	result.Steps = append(result.Steps, ehloStep)
-	if ehloStep.Code >= 500 {
-		// Some older mail servers don't understand EHLO at all — a real
-		// client falls back to the original HELO rather than giving up.
-		if !runStep("HELO", "HELO "+heloName) {
+
+	switch sess.stage {
+	case stageEHLO:
+		ok, ioErr := runStep("EHLO " + sess.heloName)
+		if ioErr != nil {
+			return fail("EHLO")
+		}
+		if !ok {
+			// Some older mail servers don't understand EHLO at all — a
+			// real client falls back to the original HELO rather than
+			// giving up. A 4xx (rather than 5xx) EHLO rejection is a
+			// different kind of "no" and isn't worth retrying.
+			if result.Steps[len(result.Steps)-1].Code >= 500 {
+				ok2, ioErr2 := runStep("HELO " + sess.heloName)
+				if ioErr2 != nil {
+					return fail("HELO")
+				}
+				if !ok2 {
+					return fail("HELO")
+				}
+			} else {
+				return fail("EHLO")
+			}
+		}
+		sess.stage = stageAUTH
+		result.Stage = stageAUTH
+		sess.lastActivity = time.Now()
+		return result, nil
+
+	case stageAUTH:
+		if req.Action == "SKIP_AUTH" {
+			sess.stage = stageMailFrom
+			result.Stage = stageMailFrom
+			sess.lastActivity = time.Now()
 			return result, nil
 		}
-	} else if ehloStep.Code >= 400 {
-		result.FailedAt = "EHLO"
-		return result, nil
-	}
-
-	// AUTH LOGIN: the classic two-prompt exchange — "AUTH LOGIN", then the
-	// base64-encoded username and password sent one at a time, each in
-	// reply to the server's own (also base64) "Username:"/"Password:"
-	// prompt. The prompts themselves aren't decoded/checked here since all
-	// this client needs from them is "some 334 line", not their text.
-	// Credentials never appear in the transcript — the wire command (what
-	// actually goes to the server) and the display command (what the user
-	// sees) are deliberately different here, unlike every other step.
-	if username != "" {
-		if !runStep("AUTH LOGIN", "AUTH LOGIN") {
+		username, password, authErr := validateAuthCredentials(req.Username, req.Password)
+		if authErr != nil {
+			return SessionStepResult{}, authErr
+		}
+		if username == "" {
+			sess.stage = stageMailFrom
+			result.Stage = stageMailFrom
+			sess.lastActivity = time.Now()
 			return result, nil
 		}
-		usernameB64 := base64.StdEncoding.EncodeToString([]byte(username))
-		if !runStepDisplay("AUTH LOGIN", usernameB64, "(username, base64-encoded — not shown)") {
-			return result, nil
+		if ok, ioErr := runStep("AUTH LOGIN"); ioErr != nil {
+			return fail("AUTH LOGIN")
+		} else if !ok {
+			return fail("AUTH LOGIN")
 		}
-		passwordB64 := base64.StdEncoding.EncodeToString([]byte(password))
-		if !runStepDisplay("AUTH LOGIN", passwordB64, "(password, base64-encoded — not shown)") {
-			return result, nil
+		if ok, ioErr := runStepDisplay(base64.StdEncoding.EncodeToString([]byte(username)), "(username, base64-encoded — not shown)"); ioErr != nil {
+			return fail("AUTH LOGIN")
+		} else if !ok {
+			return fail("AUTH LOGIN")
 		}
-	}
+		if ok, ioErr := runStepDisplay(base64.StdEncoding.EncodeToString([]byte(password)), "(password, base64-encoded — not shown)"); ioErr != nil {
+			return fail("AUTH LOGIN")
+		} else if !ok {
+			return fail("AUTH LOGIN")
+		}
+		sess.stage = stageMailFrom
+		result.Stage = stageMailFrom
+		sess.lastActivity = time.Now()
+		return result, nil
 
-	if !runStep("MAIL FROM", "MAIL FROM:<"+from+">") {
+	case stageMailFrom:
+		from, valErr := validateEmail(req.From)
+		if valErr != nil {
+			return SessionStepResult{}, valErr
+		}
+		ok, ioErr := runStep("MAIL FROM:<" + from + ">")
+		if ioErr != nil {
+			return fail("MAIL FROM")
+		}
+		if !ok {
+			return fail("MAIL FROM")
+		}
+		sess.from = from
+		sess.stage = stageRcptTo
+		result.Stage = stageRcptTo
+		sess.lastActivity = time.Now()
 		return result, nil
-	}
-	if !runStep("RCPT TO", "RCPT TO:<"+to+">") {
-		return result, nil
-	}
 
-	if !runStep("DATA", "DATA") {
+	case stageRcptTo:
+		to, valErr := validateEmail(req.To)
+		if valErr != nil {
+			return SessionStepResult{}, valErr
+		}
+		ok, ioErr := runStep("RCPT TO:<" + to + ">")
+		if ioErr != nil {
+			return fail("RCPT TO")
+		}
+		if !ok {
+			return fail("RCPT TO")
+		}
+		sess.to = to
+		sess.stage = stageData
+		result.Stage = stageData
+		sess.lastActivity = time.Now()
 		return result, nil
-	}
 
-	message := buildMessage(from, to, req.Subject, req.Body)
-	if err := conn.SetDeadline(time.Now().Add(smtpStepTimeout)); err != nil {
-		result.Steps = append(result.Steps, MailStep{Command: message, Response: err.Error()})
-		result.FailedAt = "DATA"
-		return result, nil
-	}
-	// The lone ".\r\n" here is the terminator, not part of the message —
-	// it's what tells the server "that's the whole body, go ahead and
-	// queue it" (RFC 5321 §4.1.1.4).
-	if _, err := conn.Write([]byte(message + "\r\n.\r\n")); err != nil {
-		result.Steps = append(result.Steps, MailStep{Command: message, Response: err.Error()})
-		result.FailedAt = "DATA"
-		return result, nil
-	}
-	code, text, err := readSMTPReply(reader)
-	if err != nil {
-		result.Steps = append(result.Steps, MailStep{Command: message, Response: err.Error()})
-		result.FailedAt = "DATA"
-		return result, nil
-	}
-	result.Steps = append(result.Steps, MailStep{Command: message, Response: text, Code: code})
-	if code >= 400 {
-		result.FailedAt = "DATA"
-		return result, nil
-	}
+	case stageData:
+		if ok, ioErr := runStep("DATA"); ioErr != nil {
+			return fail("DATA")
+		} else if !ok {
+			return fail("DATA")
+		}
 
-	// QUIT is best-effort: the message is already queued by the server at
-	// this point, so a dropped connection during QUIT doesn't undo the
-	// send — it just means the transcript ends without a "221 Bye" step.
-	if quitStep, quitErr := smtpExchange(conn, reader, "QUIT"); quitErr == nil {
-		result.Steps = append(result.Steps, quitStep)
-	}
+		message := buildMessage(sess.from, sess.to, req.Subject, req.Body)
+		if err := sess.conn.SetDeadline(time.Now().Add(smtpStepTimeout)); err != nil {
+			result.Steps = append(result.Steps, MailStep{Command: message, Response: err.Error()})
+			return fail("DATA")
+		}
+		// The lone ".\r\n" here is the terminator, not part of the
+		// message — it's what tells the server "that's the whole body,
+		// go ahead and queue it" (RFC 5321 §4.1.1.4).
+		if _, err := sess.conn.Write([]byte(message + "\r\n.\r\n")); err != nil {
+			result.Steps = append(result.Steps, MailStep{Command: message, Response: err.Error()})
+			return fail("DATA")
+		}
+		code, text, err := readSMTPReply(sess.reader)
+		if err != nil {
+			result.Steps = append(result.Steps, MailStep{Command: message, Response: err.Error()})
+			return fail("DATA")
+		}
+		result.Steps = append(result.Steps, MailStep{Command: message, Response: text, Code: code})
+		if code >= 400 {
+			return fail("DATA")
+		}
 
-	result.Success = true
-	return result, nil
+		// QUIT is best-effort and not a separate confirmed step — the
+		// message is already queued by the server at this point, so a
+		// dropped connection during QUIT doesn't undo the send, it just
+		// means the transcript ends without a "221 Bye" line.
+		if quitStep, quitErr := smtpExchange(sess.conn, sess.reader, "QUIT"); quitErr == nil {
+			result.Steps = append(result.Steps, quitStep)
+		}
+		result.Success = true
+		result.Done = true
+		result.Stage = ""
+		sess.close()
+		s.drop(req.SessionID)
+		return result, nil
+
+	default:
+		return SessionStepResult{}, subnet.CodeError{Code: "INVALID_STAGE", Err: errors.New("session has no pending stage")}
+	}
 }
 
 // buildMessage assembles the RFC 5322 headers and body by hand — no

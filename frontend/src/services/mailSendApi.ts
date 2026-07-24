@@ -1,5 +1,5 @@
 import type { ApiError } from '../types/ipCalculation'
-import type { MailSendRequest, MailSendResult } from '../types/mailSend'
+import type { AdvanceRequest, SessionStepResult, StartSessionRequest } from '../types/mailSend'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ''
 
@@ -15,8 +15,15 @@ export class MailSendApiError extends Error {
   }
 }
 
-export async function sendMail(input: MailSendRequest): Promise<MailSendResult> {
-  return request('/api/v1/mail-send', {
+export async function startMailSession(input: StartSessionRequest): Promise<SessionStepResult> {
+  return request('/api/v1/mail-send/sessions', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function advanceMailSession(sessionId: string, input: AdvanceRequest): Promise<SessionStepResult> {
+  return request(`/api/v1/mail-send/sessions/${encodeURIComponent(sessionId)}/advance`, {
     method: 'POST',
     body: JSON.stringify(input),
   })
