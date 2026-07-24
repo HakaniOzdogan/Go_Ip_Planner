@@ -128,6 +128,12 @@ func messageForCode(code string) string {
 		return "This mail session expired from inactivity — start a new connection."
 	case "INVALID_STAGE":
 		return "That action isn't valid at the current step of the conversation."
+	case "LISTEN_FAILED":
+		return "Could not listen on this port — it may already be in use, or you may need administrator rights."
+	case "FIREWALL_UNSUPPORTED":
+		return "Firewall rule management is only supported on Windows."
+	case "FIREWALL_COMMAND_FAILED":
+		return "The firewall command failed to run — see the raw output for details."
 	default:
 		return "Request is invalid."
 	}

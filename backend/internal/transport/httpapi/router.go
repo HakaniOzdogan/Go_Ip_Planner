@@ -19,6 +19,9 @@ type Dependencies struct {
 	DnsCheckService      *service.DnsCheckService
 	WhoisService         *service.WhoisService
 	MailSenderService    *service.MailSenderService
+	MailReceiverService  *service.MailReceiverService
+	FirewallService      *service.FirewallService
+	IDSService           *service.IDSService
 	PacketCaptureService *service.PacketCaptureService
 	PacketSenderService  *service.PacketSenderService
 	AllowedOrigins       []string
@@ -143,6 +146,42 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// pattern as the ip-calculations/{id}(/export) branch above.
 	if strings.HasPrefix(path, "/api/v1/mail-send/sessions/") {
 		r.mailSessionByID(w, req, strings.TrimPrefix(path, "/api/v1/mail-send/sessions/"))
+		return
+	}
+
+	// Mail Receiver: same GET+SSE shape as Packet Capture's stream — there
+	// is no separate start/stop endpoint, connecting the EventSource opens
+	// the listener and closing it (ctx cancellation) shuts it down.
+	if path == "/api/v1/mail-receiver/stream" && req.Method == http.MethodGet {
+		r.streamMailReceiver(w, req)
+		return
+	}
+
+	if path == "/api/v1/mail-receiver/address-info" && req.Method == http.MethodGet {
+		r.mailReceiverAddressInfo(w, req)
+		return
+	}
+
+	if path == "/api/v1/firewall/open" && req.Method == http.MethodPost {
+		r.openFirewallRule(w, req)
+		return
+	}
+
+	if path == "/api/v1/firewall/close" && req.Method == http.MethodPost {
+		r.closeFirewallRule(w, req)
+		return
+	}
+
+	if path == "/api/v1/firewall/status" && req.Method == http.MethodGet {
+		r.firewallRuleStatus(w, req)
+		return
+	}
+
+	// IDS Monitor: same GET+SSE lifecycle as Packet Capture's stream —
+	// connecting opens an independent pcap handle on the chosen interface,
+	// disconnecting closes it.
+	if path == "/api/v1/ids/stream" && req.Method == http.MethodGet {
+		r.streamIDS(w, req)
 		return
 	}
 

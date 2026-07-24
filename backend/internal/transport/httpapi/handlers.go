@@ -318,6 +318,123 @@ func (r *Router) mailSessionByID(w http.ResponseWriter, req *http.Request, tail 
 	writeJSON(w, http.StatusOK, response)
 }
 
+// streamMailReceiver mirrors streamPacketCapture's SSE shape exactly:
+// connecting the EventSource opens the listener, the handler blocks
+// forwarding events until the client disconnects (ctx cancellation) or a
+// fatal accept error occurs.
+func (r *Router) streamMailReceiver(w http.ResponseWriter, req *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "Streaming responses are not supported.", nil)
+		return
+	}
+
+	input := service.MailReceiverRequest{Port: intQuery(req, "port", 2525)}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	events := make(chan service.MailReceiverEvent, 64)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.deps.MailReceiverService.Listen(req.Context(), input, events)
+		close(events)
+	}()
+
+	for event := range events {
+		writeSSEEvent(w, event)
+		flusher.Flush()
+	}
+
+	if err := <-done; err != nil {
+		apiErr := apiErrorFromErr(err)
+		writeSSEEvent(w, service.MailReceiverEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
+		flusher.Flush()
+	}
+}
+
+func (r *Router) mailReceiverAddressInfo(w http.ResponseWriter, req *http.Request) {
+	writeJSON(w, http.StatusOK, r.deps.MailReceiverService.LocalAddressInfo())
+}
+
+func (r *Router) openFirewallRule(w http.ResponseWriter, req *http.Request) {
+	var input service.FirewallRuleRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+	response, err := r.deps.FirewallService.Open(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (r *Router) closeFirewallRule(w http.ResponseWriter, req *http.Request) {
+	var input service.FirewallRuleRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+	response, err := r.deps.FirewallService.Close(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (r *Router) firewallRuleStatus(w http.ResponseWriter, req *http.Request) {
+	input := service.FirewallRuleRequest{Port: intQuery(req, "port", 0)}
+	response, err := r.deps.FirewallService.Status(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// streamIDS mirrors streamPacketCapture's SSE shape exactly: connecting
+// opens the monitor, the handler blocks forwarding events until the client
+// disconnects (ctx cancellation) or a fatal capture error occurs.
+func (r *Router) streamIDS(w http.ResponseWriter, req *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "Streaming responses are not supported.", nil)
+		return
+	}
+
+	input := service.IDSMonitorRequest{Interface: req.URL.Query().Get("interface")}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	events := make(chan service.IDSEvent, 64)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.deps.IDSService.StartMonitoring(req.Context(), input, events)
+		close(events)
+	}()
+
+	for event := range events {
+		writeSSEEvent(w, event)
+		flusher.Flush()
+	}
+
+	if err := <-done; err != nil {
+		apiErr := apiErrorFromErr(err)
+		writeSSEEvent(w, service.IDSEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
+		flusher.Flush()
+	}
+}
+
 func (r *Router) listCaptureInterfaces(w http.ResponseWriter, req *http.Request) {
 	interfaces, err := r.deps.PacketCaptureService.ListInterfaces()
 	if err != nil {

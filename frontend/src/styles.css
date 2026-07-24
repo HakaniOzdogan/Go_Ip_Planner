@@ -2450,6 +2450,152 @@ th.sortable-th:hover {
   color: var(--red);
 }
 
+.status-pill.ok {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.mail-receiver-status-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mail-receiver-mails,
+.mail-receiver-transcript {
+  margin-top: 18px;
+}
+
+.receiver-address-card,
+.receiver-firewall-card {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.receiver-address-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.receiver-address-text strong {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-weight: 700;
+}
+
+.receiver-address-meta {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.receiver-firewall-card .button-row {
+  margin-top: 10px;
+}
+
+.receiver-mails-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.receiver-mails-head .secondary-button.active {
+  background: var(--green-soft);
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.receiver-filter-field {
+  margin: 10px 0 14px;
+}
+
+.receiver-conversation {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.receiver-bubble {
+  max-width: 640px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  border-top-left-radius: 2px;
+  background: var(--surface);
+}
+
+.receiver-bubble-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.receiver-bubble-time {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.receiver-bubble-subject {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.receiver-bubble-body {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+
+.receiver-mail-card {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.receiver-mail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.receiver-mail-meta {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.receiver-mail-raw {
+  margin: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  max-height: 300px;
+  overflow: auto;
+}
+
 .mail-result-banner {
   margin: 14px 0 0;
   padding: 10px 12px;
