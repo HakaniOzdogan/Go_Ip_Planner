@@ -42,6 +42,7 @@ function importFromJSON() {
 }
 
 const portMode = ref<PortMode>('common')
+const customPorts = ref('')
 const batchSize = ref(200)
 const origin = ref<ScanOrigin>('local')
 const sshHost = ref('')
@@ -74,6 +75,7 @@ function buildRequest() {
   return {
     devices: cleanDevices,
     portMode: portMode.value,
+    customPorts: portMode.value === 'custom' ? customPorts.value.trim() : undefined,
     batchSize: batchSize.value || undefined,
     origin: origin.value,
     sshHost: origin.value === 'ssh' ? sshHost.value.trim() : undefined,
@@ -234,8 +236,9 @@ function exportCSV() {
         <label class="field">
           <span>Kapsam</span>
           <select v-model="portMode" :disabled="running">
-            <option value="common">Bilinen Portlar (~180 port, hızlı)</option>
+            <option value="common">Bilinen Portlar (~240 port, hızlı)</option>
             <option value="full">Tüm Portlar (1-65535)</option>
+            <option value="custom">Özel (liste/aralık)</option>
           </select>
         </label>
         <label class="field">
@@ -243,6 +246,11 @@ function exportCSV() {
           <input v-model.number="batchSize" type="number" min="1" max="5000" :disabled="running" />
         </label>
       </div>
+      <label v-if="portMode === 'custom'" class="field">
+        <span>Portlar</span>
+        <input v-model="customPorts" autocomplete="off" placeholder="22,80,443,1000-2000" :disabled="running" />
+        <span class="receiver-address-meta">Virgülle ayrılmış port listesi ve/veya aralık ("başlangıç-bitiş") — ikisi birlikte de yazılabilir.</span>
+      </label>
       <p v-if="portMode === 'full'" class="mail-receiver-status-note">
         Tüm portlar seçildi — hedeflerin çoğu filtreli/kapalıysa bu onlarca dakikadan saatlere kadar sürebilir. Grup büyüklüğünü artırmak hızlandırır, azaltmak hedeflere daha seyrek/dengeli yük bindirir.
       </p>

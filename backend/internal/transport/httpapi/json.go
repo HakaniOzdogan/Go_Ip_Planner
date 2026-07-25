@@ -139,7 +139,9 @@ func messageForCode(code string) string {
 	case "JOB_NOT_FOUND":
 		return "This audit job no longer exists — create a new one."
 	case "INVALID_PORT_MODE":
-		return "portMode must be \"common\" or \"full\", and origin must be \"local\" or \"ssh\"."
+		return "portMode must be \"common\", \"full\", or \"custom\", and origin must be \"local\" or \"ssh\"."
+	case "INVALID_PORT_RANGE":
+		return "Enter ports as a comma-separated list and/or ranges, e.g. \"22,80,443,1000-2000\"."
 	case "SSH_CONNECT_FAILED":
 		return "Could not connect to the SSH server — check the host, port, and that it's reachable."
 	case "SSH_AUTH_FAILED":

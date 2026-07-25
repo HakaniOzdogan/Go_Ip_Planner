@@ -5,6 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 
 	"go-ip-calculator/backend/internal/domain/subnet"
@@ -68,7 +72,8 @@ type AuditDevice struct {
 // matter, and only when Origin == "ssh".
 type BulkPortAuditRequest struct {
 	Devices   []AuditDevice `json:"devices"`
-	PortMode  string        `json:"portMode"`            // "common" | "full"
+	PortMode  string        `json:"portMode"`            // "common" | "full" | "custom"
+	CustomPorts string      `json:"customPorts,omitempty"` // only used when PortMode == "custom", e.g. "22,80,443,1000-2000"
 	BatchSize int           `json:"batchSize,omitempty"` // ports per synchronized round
 
 	Origin        string `json:"origin"` // "local" | "ssh"
@@ -158,14 +163,11 @@ func (s *BulkPortAuditService) CreateJob(req BulkPortAuditRequest) (jobID string
 		return "", 0, 0, subnet.CodeError{Code: "TOO_MANY_TARGETS", Err: errors.New("too many target IP addresses")}
 	}
 
-	switch req.PortMode {
-	case "common":
-		portsTotal = len(wellKnownAuditPorts)
-	case "full":
-		portsTotal = 65535
-	default:
-		return "", 0, 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("portMode must be \"common\" or \"full\"")}
+	ports, err := portListFor(req)
+	if err != nil {
+		return "", 0, 0, err
 	}
+	portsTotal = len(ports)
 
 	if req.Origin != "local" && req.Origin != "ssh" {
 		return "", 0, 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\" or \"ssh\"")}
@@ -210,15 +212,82 @@ func flattenAuditTargets(devices []AuditDevice) ([]auditTarget, error) {
 	return targets, nil
 }
 
-func portListFor(mode string) []int {
-	if mode == "full" {
+func portListFor(req BulkPortAuditRequest) ([]int, error) {
+	switch req.PortMode {
+	case "full":
 		ports := make([]int, 65535)
 		for i := range ports {
 			ports[i] = i + 1
 		}
-		return ports
+		return ports, nil
+	case "common":
+		return wellKnownAuditPorts, nil
+	case "custom":
+		return parsePortSpec(req.CustomPorts)
+	default:
+		return nil, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("portMode must be \"common\", \"full\", or \"custom\"")}
 	}
-	return wellKnownAuditPorts
+}
+
+// parsePortSpec expands an nmap-style port spec ("22,80,443,1000-2000")
+// into a sorted, deduplicated port list. Each individual number (both bare
+// ports and range endpoints) goes through validatePort, so a typo like
+// "99999" is rejected the same way it would be anywhere else in this app,
+// rather than silently clamped or ignored.
+func parsePortSpec(spec string) ([]int, error) {
+	seen := make(map[int]bool)
+	var ports []int
+
+	for _, token := range strings.Split(spec, ",") {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			continue
+		}
+		if start, end, ok := strings.Cut(token, "-"); ok {
+			startPort, err := strconv.Atoi(strings.TrimSpace(start))
+			if err != nil {
+				return nil, subnet.CodeError{Code: "INVALID_PORT_RANGE", Err: fmt.Errorf("invalid port range %q", token)}
+			}
+			endPort, err := strconv.Atoi(strings.TrimSpace(end))
+			if err != nil {
+				return nil, subnet.CodeError{Code: "INVALID_PORT_RANGE", Err: fmt.Errorf("invalid port range %q", token)}
+			}
+			if _, err := validatePort(startPort); err != nil {
+				return nil, err
+			}
+			if _, err := validatePort(endPort); err != nil {
+				return nil, err
+			}
+			if startPort > endPort {
+				return nil, subnet.CodeError{Code: "INVALID_PORT_RANGE", Err: fmt.Errorf("range start is after end in %q", token)}
+			}
+			for p := startPort; p <= endPort; p++ {
+				if !seen[p] {
+					seen[p] = true
+					ports = append(ports, p)
+				}
+			}
+			continue
+		}
+
+		port, err := strconv.Atoi(token)
+		if err != nil {
+			return nil, subnet.CodeError{Code: "INVALID_PORT_RANGE", Err: fmt.Errorf("invalid port %q", token)}
+		}
+		if _, err := validatePort(port); err != nil {
+			return nil, err
+		}
+		if !seen[port] {
+			seen[port] = true
+			ports = append(ports, port)
+		}
+	}
+
+	if len(ports) == 0 {
+		return nil, subnet.CodeError{Code: "INVALID_PORT_RANGE", Err: errors.New("no ports specified")}
+	}
+	sort.Ints(ports)
+	return ports, nil
 }
 
 // RunJob takes over a job registered by CreateJob (removing it from the
@@ -239,7 +308,10 @@ func (s *BulkPortAuditService) RunJob(ctx context.Context, jobID string, events 
 	if err != nil {
 		return err
 	}
-	ports := portListFor(req.PortMode)
+	ports, err := portListFor(req)
+	if err != nil {
+		return err
+	}
 
 	events <- BulkAuditEvent{Type: "started", PortsTotal: len(ports)}
 

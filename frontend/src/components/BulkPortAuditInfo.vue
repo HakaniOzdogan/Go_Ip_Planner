@@ -7,6 +7,10 @@ const notes = [
     detail: 'Gerçekten tek bir portu tüm hedeflere denedikten sonra sıradaki porta geçmek, çoğu port kapalı/filtreliyse (production sunucularda beklenen durum) 65535 port için 30+ saat sürer. Bunun yerine her turda bir grup port (varsayılan 200) aynı anda tüm hedeflere denenir — "herkese eşit anda, dengeli yük" mantığı korunur, ama süre dakikalara iner.',
   },
   {
+    term: 'Özel port listesi/aralığı',
+    detail: '"Bilinen Portlar" ve "Tüm Portlar" dışında, sadece ilgilendiğin portları da yazabilirsin: virgülle ayrılmış tekil portlar ("22,443,8080") ve/veya aralıklar ("1000-2000") — ikisi birlikte de kullanılabilir, ör. "22,80,443,1000-2000".',
+  },
+  {
     term: 'Sadece açık portlar raporlanır',
     detail: 'Kapalı/filtreli port sonuçları bellekte tutulmaz, sadece "open" bulunanlar rapora ve canlı akışa yansır — binlerce hedefte bile rapor okunabilir kalır.',
   },

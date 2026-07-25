@@ -5,13 +5,14 @@ export type AuditDevice = {
   ip_addresses: string[]
 }
 
-export type PortMode = 'common' | 'full'
+export type PortMode = 'common' | 'full' | 'custom'
 export type ScanOrigin = 'local' | 'ssh'
 export type SSHAuthMode = 'password' | 'key'
 
 export type BulkPortAuditRequest = {
   devices: AuditDevice[]
   portMode: PortMode
+  customPorts?: string
   batchSize?: number
   origin: ScanOrigin
   sshHost?: string
