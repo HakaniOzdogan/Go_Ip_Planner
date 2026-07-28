@@ -21,5 +21,6 @@ func Migrate(db *gorm.DB) error {
 	return db.AutoMigrate(
 		&repository.Calculation{},
 		&repository.CalculationExport{},
+		&repository.SSHProfile{},
 	)
 }

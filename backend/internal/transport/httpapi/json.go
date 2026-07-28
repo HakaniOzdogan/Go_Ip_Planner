@@ -51,6 +51,11 @@ func handleError(w http.ResponseWriter, err error) {
 		return
 	}
 
+	if errors.Is(err, repository.ErrSSHProfileNotFound) {
+		writeError(w, http.StatusNotFound, "SSH_PROFILE_NOT_FOUND", "This saved SSH connection no longer exists.", nil)
+		return
+	}
+
 	if err != nil && err.Error() == "unsupported export format" {
 		writeError(w, http.StatusBadRequest, "UNSUPPORTED_EXPORT_FORMAT", "Supported export formats are json, csv and txt.", nil)
 		return
@@ -146,6 +151,10 @@ func messageForCode(code string) string {
 		return "Could not connect to the SSH server — check the host, port, and that it's reachable."
 	case "SSH_AUTH_FAILED":
 		return "SSH authentication failed — check the username, password/key, and auth mode."
+	case "INVALID_SSH_PROFILE":
+		return "Enter a name, host, username, and a password or private key to save this connection."
+	case "SSH_PROFILE_NOT_FOUND":
+		return "This saved SSH connection no longer exists."
 	default:
 		return "Request is invalid."
 	}

@@ -45,20 +45,9 @@ type remoteScriptLine struct {
 // runs and translated into the same BulkAuditEvent shape, so the frontend
 // can't tell (and doesn't need to know) which origin actually produced them.
 func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) error {
-	config, err := buildSSHClientConfig(req)
+	client, err := dialSSHClient(req)
 	if err != nil {
 		return err
-	}
-
-	port := req.SSHPort
-	if port == 0 {
-		port = 22
-	}
-	addr := fmt.Sprintf("%s:%d", req.SSHHost, port)
-
-	client, err := ssh.Dial("tcp", addr, config)
-	if err != nil {
-		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
 	defer client.Close()
 
@@ -206,6 +195,44 @@ func buildSSHClientConfig(req BulkPortAuditRequest) (*ssh.ClientConfig, error) {
 		// Mail Sender/Receiver take toward STARTTLS/AUTH being out of scope.
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 	}, nil
+}
+
+// dialSSHClient builds the client config and connects — shared by
+// runRemoteSSHAudit (which goes on to open a session) and TestSSHConnection
+// (which just checks the connection works and closes it).
+func dialSSHClient(req BulkPortAuditRequest) (*ssh.Client, error) {
+	config, err := buildSSHClientConfig(req)
+	if err != nil {
+		return nil, err
+	}
+
+	port := req.SSHPort
+	if port == 0 {
+		port = 22
+	}
+	addr := fmt.Sprintf("%s:%d", req.SSHHost, port)
+
+	client, err := ssh.Dial("tcp", addr, config)
+	if err != nil {
+		return nil, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	return client, nil
+}
+
+// TestSSHConnection is the "Bağlantıyı Kur" (test connection) action —
+// it connects and authenticates exactly like runRemoteSSHAudit's first
+// step, but never opens a session or runs the scan script, and closes the
+// connection immediately. req can carry either a saved SSHProfileID or raw
+// ad-hoc SSH* fields, same as CreateJob.
+func (s *BulkPortAuditService) TestSSHConnection(ctx context.Context, req BulkPortAuditRequest) error {
+	if err := s.resolveSSHProfile(ctx, &req); err != nil {
+		return err
+	}
+	client, err := dialSSHClient(req)
+	if err != nil {
+		return err
+	}
+	return client.Close()
 }
 
 // buildRemoteAuditScript renders a self-contained bash script that mirrors

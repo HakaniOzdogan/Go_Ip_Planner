@@ -30,3 +30,22 @@ type CalculationExport struct {
 	Format        string `gorm:"size:16;not null"`
 	CreatedAt     time.Time
 }
+
+// SSHProfile is a saved Bulk Port Audit "remote server" connection — Host/
+// Port/Username/AuthMode are plain (shown back in the UI so a saved profile
+// can be picked from a list), but EncryptedSecret (the password or private
+// key PEM) is AES-256-GCM encrypted at rest and never serialized to JSON —
+// it's only decrypted server-side when a profile is actually used to
+// connect (see ssh_profile_crypto.go).
+type SSHProfile struct {
+	ID              string `gorm:"primaryKey" json:"id"`
+	Name            string `gorm:"size:100;not null" json:"name"`
+	Host            string `gorm:"size:255;not null" json:"host"`
+	Port            int    `json:"port"`
+	Username        string `gorm:"size:100;not null" json:"username"`
+	AuthMode        string `gorm:"size:20;not null" json:"authMode"` // "password" | "key"
+	EncryptedSecret []byte `gorm:"type:blob" json:"-"`
+
+	CreatedAt time.Time `gorm:"index" json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}

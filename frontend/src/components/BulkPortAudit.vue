@@ -1,8 +1,26 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ChevronDown, ChevronUp, Download, Plus, ScanSearch, Square, Trash2, Upload } from '@lucide/vue'
-import { createAuditJob, streamAuditJob, BulkPortAuditApiError } from '../services/bulkPortAuditApi'
-import type { AuditDevice, BulkPortAuditResult, PortMode, ScanOrigin, SSHAuthMode } from '../types/bulkPortAudit'
+import { computed, onMounted, ref } from 'vue'
+import { ChevronDown, ChevronUp, Download, Gauge, Plug, Plus, ScanSearch, Square, Trash2, Upload } from '@lucide/vue'
+import {
+  createAuditJob,
+  streamAuditJob,
+  testSSHConnection,
+  listSSHProfiles,
+  saveSSHProfile,
+  deleteSSHProfile,
+  createCalibrationJob,
+  streamCalibrationJob,
+  BulkPortAuditApiError,
+} from '../services/bulkPortAuditApi'
+import type {
+  AuditDevice,
+  BulkPortAuditResult,
+  CalibrationSummary,
+  PortMode,
+  ScanOrigin,
+  SSHAuthMode,
+  SSHProfileSummary,
+} from '../types/bulkPortAudit'
 
 function emptyDevice(): AuditDevice {
   return { device_name: '', customer_name: '', dealer_name: '', ip_addresses: [''] }
@@ -57,6 +75,89 @@ const sshAuthMode = ref<SSHAuthMode>('password')
 const sshPassword = ref('')
 const sshPrivateKey = ref('')
 
+const sshProfiles = ref<SSHProfileSummary[]>([])
+const selectedProfileId = ref('')
+const newProfileName = ref('')
+const testConnectionStatus = ref<'idle' | 'testing' | 'success' | 'error'>('idle')
+const testConnectionMessage = ref('')
+const saveProfileMessage = ref('')
+
+async function loadSSHProfiles() {
+  try {
+    sshProfiles.value = await listSSHProfiles()
+  } catch {
+    // Non-fatal — the saved-connections dropdown just stays empty.
+  }
+}
+onMounted(loadSSHProfiles)
+
+function onSelectProfile() {
+  const profile = sshProfiles.value.find((p) => p.id === selectedProfileId.value)
+  if (!profile) return
+  sshHost.value = profile.host
+  sshPort.value = profile.port
+  sshUsername.value = profile.username
+  sshAuthMode.value = profile.authMode
+  sshPassword.value = ''
+  sshPrivateKey.value = ''
+  testConnectionStatus.value = 'idle'
+}
+
+// Editing any raw field after picking a profile means the form no longer
+// matches that saved profile — fall back to ad-hoc (unsaved) entry.
+function clearSelectedProfile() {
+  selectedProfileId.value = ''
+}
+
+async function testConnection() {
+  testConnectionStatus.value = 'testing'
+  testConnectionMessage.value = ''
+  try {
+    await testSSHConnection(
+      selectedProfileId.value
+        ? { origin: 'ssh', sshProfileId: selectedProfileId.value }
+        : {
+            origin: 'ssh',
+            sshHost: sshHost.value.trim(),
+            sshPort: sshPort.value,
+            sshUsername: sshUsername.value.trim(),
+            sshAuthMode: sshAuthMode.value,
+            sshPassword: sshAuthMode.value === 'password' ? sshPassword.value : undefined,
+            sshPrivateKey: sshAuthMode.value === 'key' ? sshPrivateKey.value : undefined,
+          },
+    )
+    testConnectionStatus.value = 'success'
+  } catch (err) {
+    testConnectionStatus.value = 'error'
+    testConnectionMessage.value = err instanceof BulkPortAuditApiError ? err.message : 'Bağlantı kurulamadı.'
+  }
+}
+
+async function saveProfile() {
+  saveProfileMessage.value = ''
+  try {
+    await saveSSHProfile({
+      name: newProfileName.value.trim(),
+      host: sshHost.value.trim(),
+      port: sshPort.value,
+      username: sshUsername.value.trim(),
+      authMode: sshAuthMode.value,
+      password: sshAuthMode.value === 'password' ? sshPassword.value : undefined,
+      privateKey: sshAuthMode.value === 'key' ? sshPrivateKey.value : undefined,
+    })
+    newProfileName.value = ''
+    await loadSSHProfiles()
+  } catch (err) {
+    saveProfileMessage.value = err instanceof BulkPortAuditApiError ? err.message : 'Kaydedilemedi.'
+  }
+}
+
+async function removeProfile(id: string) {
+  await deleteSSHProfile(id).catch(() => {})
+  if (selectedProfileId.value === id) selectedProfileId.value = ''
+  await loadSSHProfiles()
+}
+
 const running = ref(false)
 const error = ref('')
 const portsDone = ref(0)
@@ -67,8 +168,8 @@ const expandedGroups = ref<Set<string>>(new Set())
 
 let stop: (() => void) | null = null
 
-function buildRequest() {
-  const cleanDevices = devices.value
+function buildCleanDevices(): AuditDevice[] {
+  return devices.value
     .map((d) => ({
       device_name: d.device_name.trim(),
       customer_name: d.customer_name.trim(),
@@ -76,6 +177,10 @@ function buildRequest() {
       ip_addresses: d.ip_addresses.map((ip) => ip.trim()).filter(Boolean),
     }))
     .filter((d) => d.ip_addresses.length > 0)
+}
+
+function buildRequest() {
+  const cleanDevices = buildCleanDevices()
 
   return {
     devices: cleanDevices,
@@ -87,13 +192,74 @@ function buildRequest() {
     maxConcurrentDials: maxConcurrentDials.value || undefined,
     portRetries: portRetries.value ?? undefined,
     origin: origin.value,
-    sshHost: origin.value === 'ssh' ? sshHost.value.trim() : undefined,
-    sshPort: origin.value === 'ssh' ? sshPort.value : undefined,
-    sshUsername: origin.value === 'ssh' ? sshUsername.value.trim() : undefined,
-    sshAuthMode: origin.value === 'ssh' ? sshAuthMode.value : undefined,
-    sshPassword: origin.value === 'ssh' && sshAuthMode.value === 'password' ? sshPassword.value : undefined,
-    sshPrivateKey: origin.value === 'ssh' && sshAuthMode.value === 'key' ? sshPrivateKey.value : undefined,
+    sshProfileId: origin.value === 'ssh' && selectedProfileId.value ? selectedProfileId.value : undefined,
+    sshHost: origin.value === 'ssh' && !selectedProfileId.value ? sshHost.value.trim() : undefined,
+    sshPort: origin.value === 'ssh' && !selectedProfileId.value ? sshPort.value : undefined,
+    sshUsername: origin.value === 'ssh' && !selectedProfileId.value ? sshUsername.value.trim() : undefined,
+    sshAuthMode: origin.value === 'ssh' && !selectedProfileId.value ? sshAuthMode.value : undefined,
+    sshPassword: origin.value === 'ssh' && !selectedProfileId.value && sshAuthMode.value === 'password' ? sshPassword.value : undefined,
+    sshPrivateKey: origin.value === 'ssh' && !selectedProfileId.value && sshAuthMode.value === 'key' ? sshPrivateKey.value : undefined,
   }
+}
+
+const calibrating = ref(false)
+const calibrationProgressText = ref('')
+const calibrationSummary = ref<CalibrationSummary | null>(null)
+const calibrationError = ref('')
+let stopCalibration: (() => void) | null = null
+
+async function runCalibration() {
+  const cleanDevices = buildCleanDevices()
+  if (!cleanDevices.length) return
+
+  calibrating.value = true
+  calibrationError.value = ''
+  calibrationSummary.value = null
+  calibrationProgressText.value = 'Başlatılıyor...'
+
+  try {
+    const { jobId } = await createCalibrationJob(cleanDevices)
+    stopCalibration = streamCalibrationJob(jobId, {
+      onTargetProgress: (targetIndex, targetCount, ip, phase, step) => {
+        const phaseLabel = phase === 'rtt' ? 'RTT ölçümü' : 'hız rampası'
+        calibrationProgressText.value = `Hedef ${targetIndex + 1}/${targetCount} (${ip}) — ${phaseLabel}, adım ${step}`
+      },
+      onDone: (summary) => {
+        calibrationSummary.value = summary
+        calibrating.value = false
+        calibrationProgressText.value = ''
+      },
+      onStopped: () => {
+        calibrating.value = false
+        calibrationProgressText.value = ''
+      },
+      onError: (message) => {
+        calibrationError.value = message
+        calibrating.value = false
+        calibrationProgressText.value = ''
+      },
+    })
+  } catch (err) {
+    calibrationError.value = err instanceof BulkPortAuditApiError ? err.message : 'Sınır tespiti başlatılamadı.'
+    calibrating.value = false
+  }
+}
+
+function cancelCalibration() {
+  stopCalibration?.()
+  stopCalibration = null
+  calibrating.value = false
+  calibrationProgressText.value = ''
+}
+
+// Fills the Gelişmiş Ayarlar fields with the calibration's recommendation —
+// nothing is locked, the user can still edit any of these afterwards.
+function applyCalibrationToSettings() {
+  if (!calibrationSummary.value) return
+  dialTimeoutDomesticMs.value = calibrationSummary.value.recommendedDialTimeoutDomesticMs
+  dialTimeoutInternationalMs.value = calibrationSummary.value.recommendedDialTimeoutInternationalMs
+  targetRateLimit.value = Math.round(calibrationSummary.value.recommendedTargetRateLimit * 10) / 10
+  showAdvanced.value = true
 }
 
 const hasAnyIP = computed(() => devices.value.some((d) => d.ip_addresses.some((ip) => ip.trim())))
@@ -278,6 +444,47 @@ function exportCSV() {
       <p v-if="jsonImportError" class="inline-error">{{ jsonImportError }}</p>
     </section>
 
+    <section class="audit-calibration">
+      <h3 class="whois-section-title">Sınırları Tespit Et (opsiyonel)</h3>
+      <p class="mail-receiver-status-note">
+        Taramadan önce her hedefe gerçek ölçüm denemeleri yapılır — gerçek gecikmeye (RTT) göre güvenli bir port yanıt bekleme süresi, ve hedef kademeli olarak zorlanarak güvenli bir azami hız önerilir. <strong>Bu, normal taramadan daha görünür/agresif bir test trafiğidir</strong> ve hedef başına birkaç on saniye sürebilir.
+      </p>
+      <div class="field-row">
+        <button type="button" class="secondary-button" :disabled="!hasAnyIP || calibrating" @click="runCalibration">
+          <Gauge :size="14" />
+          <span>{{ calibrating ? 'Ölçülüyor...' : 'Sınırları Tespit Et' }}</span>
+        </button>
+        <button v-if="calibrating" type="button" class="secondary-button" @click="cancelCalibration">
+          <Square :size="14" />
+          <span>İptal</span>
+        </button>
+      </div>
+      <p v-if="calibrationProgressText" class="mail-receiver-status-note">{{ calibrationProgressText }}</p>
+      <p v-if="calibrationError" class="inline-error">{{ calibrationError }}</p>
+
+      <div v-if="calibrationSummary" class="audit-calibration-result">
+        <table class="audit-report-table">
+          <thead>
+            <tr><th>IP</th><th>Konum</th><th>Önerilen Timeout (ms)</th><th>Önerilen Hız (port/sn)</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="t in calibrationSummary.targets" :key="t.ip">
+              <td class="dns-mono">{{ t.ip }}</td>
+              <td>{{ t.isDomestic ? 'Yurt İçi' : 'Yurt Dışı' }}</td>
+              <td class="dns-mono">{{ t.recommendedDialTimeoutMs }}{{ !t.timeoutCalibrated ? ' (varsayılan — hiç yanıt alınamadı)' : '' }}</td>
+              <td class="dns-mono">{{ t.recommendedRatePerSecond.toFixed(1) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="mail-receiver-status-note">
+          Önerilen ayarlar: Yurt İçi timeout {{ calibrationSummary.recommendedDialTimeoutDomesticMs }}ms, Yurt Dışı timeout {{ calibrationSummary.recommendedDialTimeoutInternationalMs }}ms, hedef başına hız {{ calibrationSummary.recommendedTargetRateLimit.toFixed(1) }} port/sn (en toleranssız hedefe göre).
+        </p>
+        <button type="button" class="secondary-button" @click="applyCalibrationToSettings">
+          <span>Ayarlara Uygula</span>
+        </button>
+      </div>
+    </section>
+
     <form class="mail-form" @submit.prevent="running ? cancelScan() : start()">
       <div class="field-row">
         <label class="field">
@@ -318,22 +525,41 @@ function exportCSV() {
       <template v-if="origin === 'ssh'">
         <div class="field-row">
           <label class="field">
+            <span>Kayıtlı Bağlantılar</span>
+            <select v-model="selectedProfileId" @change="onSelectProfile" :disabled="running">
+              <option value="">— Yeni / kayıtsız bağlantı —</option>
+              <option v-for="p in sshProfiles" :key="p.id" :value="p.id">{{ p.name }} ({{ p.host }})</option>
+            </select>
+          </label>
+          <button
+            v-if="selectedProfileId"
+            type="button"
+            class="icon-button"
+            title="Kayıtlı bağlantıyı sil"
+            :disabled="running"
+            @click="removeProfile(selectedProfileId)"
+          >
+            <Trash2 :size="14" />
+          </button>
+        </div>
+        <div class="field-row">
+          <label class="field">
             <span>SSH Host</span>
-            <input v-model="sshHost" autocomplete="off" placeholder="1.2.3.4" :disabled="running" />
+            <input v-model="sshHost" autocomplete="off" placeholder="1.2.3.4" :disabled="running" @input="clearSelectedProfile" />
           </label>
           <label class="field">
             <span>SSH Port</span>
-            <input v-model.number="sshPort" type="number" min="1" max="65535" :disabled="running" />
+            <input v-model.number="sshPort" type="number" min="1" max="65535" :disabled="running" @input="clearSelectedProfile" />
           </label>
         </div>
         <div class="field-row">
           <label class="field">
             <span>Kullanıcı Adı</span>
-            <input v-model="sshUsername" autocomplete="off" :disabled="running" />
+            <input v-model="sshUsername" autocomplete="off" :disabled="running" @input="clearSelectedProfile" />
           </label>
           <label class="field">
             <span>Kimlik Doğrulama</span>
-            <select v-model="sshAuthMode" :disabled="running">
+            <select v-model="sshAuthMode" :disabled="running" @change="clearSelectedProfile">
               <option value="password">Parola</option>
               <option value="key">Özel Anahtar</option>
             </select>
@@ -341,12 +567,32 @@ function exportCSV() {
         </div>
         <label v-if="sshAuthMode === 'password'" class="field">
           <span>Parola</span>
-          <input v-model="sshPassword" type="password" autocomplete="off" :disabled="running" />
+          <input v-model="sshPassword" type="password" autocomplete="off" :disabled="running" @input="clearSelectedProfile" :placeholder="selectedProfileId ? '(kayıtlı — değiştirmek için yeniden gir)' : ''" />
         </label>
         <label v-else class="field">
           <span>Özel Anahtar (PEM)</span>
-          <textarea v-model="sshPrivateKey" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" :disabled="running"></textarea>
+          <textarea v-model="sshPrivateKey" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" :disabled="running" @input="clearSelectedProfile"></textarea>
         </label>
+
+        <div class="field-row">
+          <button type="button" class="secondary-button" :disabled="testConnectionStatus === 'testing'" @click="testConnection">
+            <Plug :size="14" />
+            <span>{{ testConnectionStatus === 'testing' ? 'Bağlanılıyor...' : 'Bağlantıyı Kur' }}</span>
+          </button>
+        </div>
+        <p v-if="testConnectionStatus === 'success'" class="mail-receiver-status-note">✓ Bağlantı başarılı.</p>
+        <p v-if="testConnectionStatus === 'error'" class="inline-error">✗ {{ testConnectionMessage }}</p>
+
+        <div v-if="!selectedProfileId" class="field-row">
+          <label class="field">
+            <span>Bu Bağlantıyı Kaydet (opsiyonel)</span>
+            <input v-model="newProfileName" autocomplete="off" placeholder="Profil adı, ör. Almanya Sunucusu" :disabled="running" />
+          </label>
+          <button type="button" class="secondary-button" :disabled="running || !newProfileName.trim()" @click="saveProfile">
+            <span>Kaydet</span>
+          </button>
+        </div>
+        <p v-if="saveProfileMessage" class="inline-error">{{ saveProfileMessage }}</p>
       </template>
 
       <section class="audit-advanced">

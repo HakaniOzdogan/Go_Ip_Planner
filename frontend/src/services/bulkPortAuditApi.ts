@@ -1,5 +1,13 @@
 import type { ApiError } from '../types/ipCalculation'
-import type { BulkAuditEvent, BulkPortAuditRequest, CreateJobResponse } from '../types/bulkPortAudit'
+import type {
+  AuditDevice,
+  BulkAuditEvent,
+  BulkPortAuditRequest,
+  CalibrationEvent,
+  CreateJobResponse,
+  SaveSSHProfileRequest,
+  SSHProfileSummary,
+} from '../types/bulkPortAudit'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ''
 
@@ -15,11 +23,10 @@ export class BulkPortAuditApiError extends Error {
   }
 }
 
-export async function createAuditJob(req: BulkPortAuditRequest): Promise<CreateJobResponse> {
-  const response = await fetch(`${API_BASE}/api/v1/bulk-audit/jobs`, {
-    method: 'POST',
+async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
+    ...init,
   })
   if (!response.ok) {
     const payload = await response.json().catch(() => null)
@@ -29,7 +36,80 @@ export async function createAuditJob(req: BulkPortAuditRequest): Promise<CreateJ
     }
     throw new BulkPortAuditApiError(error)
   }
+  if (response.status === 204) return undefined as T
   return response.json()
+}
+
+export async function createAuditJob(req: BulkPortAuditRequest): Promise<CreateJobResponse> {
+  return requestJSON('/api/v1/bulk-audit/jobs', { method: 'POST', body: JSON.stringify(req) })
+}
+
+// testSSHConnection is the "Bağlantıyı Kur" action — connects and
+// authenticates only, doesn't start a scan. Same request shape as
+// createAuditJob's SSH fields (raw ad-hoc, or sshProfileId).
+export async function testSSHConnection(req: Partial<BulkPortAuditRequest>): Promise<void> {
+  await requestJSON('/api/v1/bulk-audit/ssh/test', { method: 'POST', body: JSON.stringify(req) })
+}
+
+export async function listSSHProfiles(): Promise<SSHProfileSummary[]> {
+  const { profiles } = await requestJSON<{ profiles: SSHProfileSummary[] }>('/api/v1/bulk-audit/ssh/profiles')
+  return profiles
+}
+
+export async function saveSSHProfile(req: SaveSSHProfileRequest): Promise<SSHProfileSummary> {
+  return requestJSON('/api/v1/bulk-audit/ssh/profiles', { method: 'POST', body: JSON.stringify(req) })
+}
+
+export async function deleteSSHProfile(id: string): Promise<void> {
+  await requestJSON(`/api/v1/bulk-audit/ssh/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+// createCalibrationJob registers a "Sınırları Tespit Et" run — same
+// register-via-POST-then-stream-via-GET split as createAuditJob/
+// streamAuditJob, for the same reason (the device list can be too large
+// for a GET query string).
+export async function createCalibrationJob(devices: AuditDevice[]): Promise<{ jobId: string; targetCount: number }> {
+  return requestJSON('/api/v1/bulk-audit/calibrate', { method: 'POST', body: JSON.stringify({ devices }) })
+}
+
+export type CalibrationStreamHandlers = {
+  onStarted?: (targetCount: number) => void
+  onTargetProgress?: (targetIndex: number, targetCount: number, ip: string, phase: 'rtt' | 'ramp', step: number) => void
+  onTargetResult?: (targetIndex: number, ip: string, result: import('../types/bulkPortAudit').CalibrationTargetResult) => void
+  onDone?: (summary: import('../types/bulkPortAudit').CalibrationSummary) => void
+  onStopped?: () => void
+  onError?: (message: string) => void
+}
+
+export function streamCalibrationJob(jobId: string, handlers: CalibrationStreamHandlers): () => void {
+  const source = new EventSource(`${API_BASE}/api/v1/bulk-audit/calibrate/${encodeURIComponent(jobId)}/stream`)
+
+  source.onmessage = (message) => {
+    const event: CalibrationEvent = JSON.parse(message.data)
+    if (event.type === 'started') {
+      handlers.onStarted?.(event.targetCount)
+    } else if (event.type === 'target_progress') {
+      handlers.onTargetProgress?.(event.targetIndex, event.targetCount, event.ip, event.phase, event.step)
+    } else if (event.type === 'target_result') {
+      handlers.onTargetResult?.(event.targetIndex, event.ip, event.result)
+    } else if (event.type === 'done') {
+      handlers.onDone?.(event.summary)
+      source.close()
+    } else if (event.type === 'stopped') {
+      handlers.onStopped?.()
+      source.close()
+    } else if (event.type === 'error') {
+      handlers.onError?.(event.message)
+      source.close()
+    }
+  }
+
+  source.onerror = () => {
+    handlers.onError?.('Lost connection to the calibration stream.')
+    source.close()
+  }
+
+  return () => source.close()
 }
 
 export type AuditStreamHandlers = {

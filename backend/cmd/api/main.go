@@ -25,6 +25,11 @@ func main() {
 
 	repo := repository.NewGormCalculationRepository(db)
 	calculationService := service.NewCalculationService(repo, cfg.MaxSubnetResults, cfg.CalculationHistoryEnabled)
+	sshProfileRepo := repository.NewGormSSHProfileRepository(db)
+	sshProfileService, err := service.NewSSHProfileService(sshProfileRepo, cfg.DatabaseDSN)
+	if err != nil {
+		log.Fatalf("init ssh profile service: %v", err)
+	}
 	planningService := service.NewPlanningService(cfg.MaxSubnetResults)
 	portCheckService := service.NewPortCheckService()
 	networkScanService := service.NewNetworkScanService(portCheckService)
@@ -35,7 +40,7 @@ func main() {
 	mailReceiverService := service.NewMailReceiverService()
 	firewallService := service.NewFirewallService()
 	idsService := service.NewIDSService()
-	bulkPortAuditService := service.NewBulkPortAuditService()
+	bulkPortAuditService := service.NewBulkPortAuditService(sshProfileService)
 	packetCaptureService := service.NewPacketCaptureService()
 	packetSenderService := service.NewPacketSenderService()
 
@@ -52,6 +57,7 @@ func main() {
 		FirewallService:      firewallService,
 		IDSService:           idsService,
 		BulkPortAuditService: bulkPortAuditService,
+		SSHProfileService:    sshProfileService,
 		PacketCaptureService: packetCaptureService,
 		PacketSenderService:  packetSenderService,
 		AllowedOrigins:       cfg.CORSAllowedOrigins,

@@ -30,6 +30,28 @@ export type BulkPortAuditRequest = {
   sshAuthMode?: SSHAuthMode
   sshPassword?: string
   sshPrivateKey?: string
+  /** Picks a saved connection (see SSHProfileSummary) instead of the raw ssh* fields above — the backend resolves it (including the stored secret) server-side. */
+  sshProfileId?: string
+}
+
+export type SSHProfileSummary = {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  authMode: SSHAuthMode
+  createdAt: string
+}
+
+export type SaveSSHProfileRequest = {
+  name: string
+  host: string
+  port: number
+  username: string
+  authMode: SSHAuthMode
+  password?: string
+  privateKey?: string
 }
 
 export type CreateJobResponse = {
@@ -58,4 +80,29 @@ export type BulkAuditEvent =
   | { type: 'port_open'; ip: string; port: number; deviceName: string }
   | { type: 'done'; result: BulkPortAuditResult }
   | { type: 'stopped'; message?: string }
+  | { type: 'error'; code: string; message: string }
+
+export type CalibrationTargetResult = {
+  ip: string
+  deviceName: string
+  isDomestic: boolean
+  recommendedDialTimeoutMs: number
+  timeoutCalibrated: boolean
+  recommendedRatePerSecond: number
+  sampleOpenPorts: number[]
+}
+
+export type CalibrationSummary = {
+  targets: CalibrationTargetResult[]
+  recommendedDialTimeoutDomesticMs: number
+  recommendedDialTimeoutInternationalMs: number
+  recommendedTargetRateLimit: number
+}
+
+export type CalibrationEvent =
+  | { type: 'started'; targetCount: number }
+  | { type: 'target_progress'; targetIndex: number; targetCount: number; ip: string; phase: 'rtt' | 'ramp'; step: number }
+  | { type: 'target_result'; targetIndex: number; targetCount: number; ip: string; result: CalibrationTargetResult }
+  | { type: 'done'; summary: CalibrationSummary }
+  | { type: 'stopped' }
   | { type: 'error'; code: string; message: string }

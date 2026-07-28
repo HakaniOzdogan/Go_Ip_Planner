@@ -23,6 +23,7 @@ type Dependencies struct {
 	FirewallService      *service.FirewallService
 	IDSService           *service.IDSService
 	BulkPortAuditService *service.BulkPortAuditService
+	SSHProfileService    *service.SSHProfileService
 	PacketCaptureService *service.PacketCaptureService
 	PacketSenderService  *service.PacketSenderService
 	AllowedOrigins       []string
@@ -195,6 +196,43 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// ip-calculations/{id}(/export).
 	if strings.HasPrefix(path, "/api/v1/bulk-audit/jobs/") {
 		r.bulkAuditJobByID(w, req, strings.TrimPrefix(path, "/api/v1/bulk-audit/jobs/"))
+		return
+	}
+
+	// "Bağlantıyı Kur" — connects and authenticates only, no session/scan.
+	if path == "/api/v1/bulk-audit/ssh/test" && req.Method == http.MethodPost {
+		r.testSSHConnection(w, req)
+		return
+	}
+
+	// Saved SSH connections: POST to save, GET to list.
+	if path == "/api/v1/bulk-audit/ssh/profiles" {
+		switch req.Method {
+		case http.MethodPost:
+			r.createSSHProfile(w, req)
+		case http.MethodGet:
+			r.listSSHProfiles(w, req)
+		default:
+			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed.", nil)
+		}
+		return
+	}
+
+	if strings.HasPrefix(path, "/api/v1/bulk-audit/ssh/profiles/") {
+		r.sshProfileByID(w, req, strings.TrimPrefix(path, "/api/v1/bulk-audit/ssh/profiles/"))
+		return
+	}
+
+	// "Sınırları Tespit Et" — measures real RTT/rate limits per target
+	// before the actual scan, same register-then-stream job split as
+	// /bulk-audit/jobs above.
+	if path == "/api/v1/bulk-audit/calibrate" && req.Method == http.MethodPost {
+		r.createCalibrationJob(w, req)
+		return
+	}
+
+	if strings.HasPrefix(path, "/api/v1/bulk-audit/calibrate/") {
+		r.calibrationJobByID(w, req, strings.TrimPrefix(path, "/api/v1/bulk-audit/calibrate/"))
 		return
 	}
 

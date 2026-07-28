@@ -11,6 +11,10 @@ const notes = [
     detail: 'Düşük bir hız (ör. 2-5 port/sn) her hedefin tarama izini düşük tutar ama "Tüm Portlar" gibi geniş kapsamlarda saatler sürebilir — bu, gerçek stealth tarayıcıların (ör. Nmap\'in yavaş zamanlama şablonları) da kabul ettiği doğal bir bedeldir. Hızı artırmak süreyi kısaltır ama her hedefin görünürlüğünü de artırır. Panel, seçtiğin kapsam ve hıza göre kaba bir süre tahmini gösterir.',
   },
   {
+    term: 'Sınırları Tespit Et',
+    detail: 'Tahmine dayanan sabit varsayılanlar yerine, hedefe gerçekten birkaç deneme yapılıp ölçüm alınır: (1) gerçek gecikmeye (RTT) göre bir port yanıt bekleme süresi — sadece kesin (açık ya da reddedilmiş) yanıt veren denemeler ölçülür, bu yüzden gerçekten açık ama yavaş yanıt veren bir port asla "atlanmaz"; (2) hıza kademeli olarak yüklenip hedefin (ya da ağ yolunun) ne zaman zorlanmaya başladığı tespit edilip, ondan güvenli bir pay ile geri çekilerek azami hız önerilir. "Ayarlara Uygula" ile bu öneriler Gelişmiş Ayarlar\'a doldurulur — hiçbir şey kilitlenmez, dilersen elle değiştirebilirsin. Bu ölçüm süreci, taramanın kendisinden daha görünür/agresif bir test trafiği üretir — kısa (hedef başına birkaç on saniye) ama daha yüksek hızlara kadar kademeli çıkar.',
+  },
+  {
     term: 'Yurt İçi/Yurt Dışı otomatik tespiti ve ayrı bekleme süreleri',
     detail: 'Her hedef IP\'nin Türkiye\'ye mi (yurt içi) yoksa başka bir ülkeye mi (yurt dışı) ait olduğu otomatik tespit edilir — Türkiye\'ye tahsisli IP bloklarının statik bir listesine (kaynak: RIR delegation verisinden derlenen github.com/ipverse/rir-ip projesi, 2026-07-27 anlık görüntüsü) bakılır. Bu canlı/kesin bir GeoIP servisi DEĞİL — VPN/CDN arkasındaki ya da bu tarihten sonra tahsis edilmiş IP\'ler yanlış sınıflanabilir. "Gelişmiş Ayarlar"da yurt içi ve yurt dışı için ayrı port yanıt bekleme süresi (ms) ayarlanabilir: yurt içi hedeflerde RTT düşük olduğundan kısa bir süre (varsayılan 300ms) yeterli ve daha az eşzamanlı bağlantı (burst) gerektirir; yurt dışı hedeflerde RTT daha yüksek olabileceğinden daha uzun bir süre (varsayılan 800ms) gerekir — çok kısaltırsan gerçekten açık ama yavaş yanıt veren portlar yanlışlıkla "kapalı" görünebilir. Rapor tablosunda her hedefin hangi profille tarandığı "Konum" sütununda gösterilir.',
   },
@@ -33,6 +37,10 @@ const notes = [
   {
     term: 'Yerel vs Uzak Sunucu (SSH)',
     detail: 'Yerel modda tarama bu bilgisayardan çıkar. Uzak Sunucu modunda, girdiğin SSH bilgileriyle bağlanılan sunucuda elle yazılmış sade bir bash script çalışır (bash\'in kendi /dev/tcp özelliğiyle, nmap/nc gerekmez) — trafik o sunucudan çıkar, rapor/deneyim birebir aynıdır.',
+  },
+  {
+    term: 'Kayıtlı Bağlantılar ve "Bağlantıyı Kur"',
+    detail: '"Bağlantıyı Kur" tarama başlatmadan, sadece SSH sunucusuna bağlanıp kimlik doğrulamayı dener — sonucu anında gösterir. "Kaydet" ile bir bağlantıyı isim vererek saklayabilirsin; kaydedilen parola/özel anahtar sunucu tarafında AES-256 ile şifrelenmiş olarak saklanır ve hiçbir zaman tekrar tarayıcıya dönmez — bir profili seçtiğinde sadece host/port/kullanıcı adı/kimlik doğrulama yöntemi geri gelir, gerçek bağlantı backend içinde çözülür.',
   },
   {
     term: 'SSH host key doğrulaması yapılmıyor',

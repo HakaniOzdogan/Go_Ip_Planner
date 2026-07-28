@@ -63,7 +63,7 @@ const (
 	// being accepted as final. A definitive "open" or "closed" (connection
 	// refused) result is never retried.
 	defaultPortRetries = 0
-	maxPortRetries      = 5
+	maxPortRetries     = 5
 
 	auditProgressInterval = 1 * time.Second
 )
@@ -165,6 +165,13 @@ type BulkPortAuditRequest struct {
 	SSHAuthMode   string `json:"sshAuthMode,omitempty"` // "password" | "key"
 	SSHPassword   string `json:"sshPassword,omitempty"`
 	SSHPrivateKey string `json:"sshPrivateKey,omitempty"`
+
+	// SSHProfileID, if set, picks a saved connection (see SSHProfileService)
+	// instead of the raw SSH* fields above — CreateJob/TestSSHConnection
+	// resolve it (including decrypting its stored secret) and fill those
+	// fields in server-side, so a saved profile's password/private key
+	// never has to round-trip through the frontend again.
+	SSHProfileID string `json:"sshProfileId,omitempty"`
 }
 
 // auditTarget is one (IP, owning device) pair — a device with two
@@ -216,12 +223,42 @@ type BulkAuditEvent struct {
 // uses, needed here because the request body (a device list) can be too
 // large to put in a GET query string the way other SSE panels do.
 type BulkPortAuditService struct {
-	mu   sync.Mutex
-	jobs map[string]BulkPortAuditRequest
+	mu              sync.Mutex
+	jobs            map[string]BulkPortAuditRequest
+	calibrationJobs map[string][]AuditDevice
+	sshProfiles     *SSHProfileService
 }
 
-func NewBulkPortAuditService() *BulkPortAuditService {
-	return &BulkPortAuditService{jobs: make(map[string]BulkPortAuditRequest)}
+func NewBulkPortAuditService(sshProfiles *SSHProfileService) *BulkPortAuditService {
+	return &BulkPortAuditService{
+		jobs:            make(map[string]BulkPortAuditRequest),
+		calibrationJobs: make(map[string][]AuditDevice),
+		sshProfiles:     sshProfiles,
+	}
+}
+
+// resolveSSHProfile fills req's SSH* fields (including the decrypted
+// secret) from a saved profile when SSHProfileID is set — a no-op
+// otherwise. Shared by CreateJob and TestSSHConnection so both accept
+// either a saved profile or raw ad-hoc SSH fields identically.
+func (s *BulkPortAuditService) resolveSSHProfile(ctx context.Context, req *BulkPortAuditRequest) error {
+	if req.SSHProfileID == "" {
+		return nil
+	}
+	host, port, username, authMode, secret, err := s.sshProfiles.resolveSecret(ctx, req.SSHProfileID)
+	if err != nil {
+		return err
+	}
+	req.SSHHost = host
+	req.SSHPort = port
+	req.SSHUsername = username
+	req.SSHAuthMode = authMode
+	if authMode == "password" {
+		req.SSHPassword = secret
+	} else {
+		req.SSHPrivateKey = secret
+	}
+	return nil
 }
 
 func newAuditJobID() (string, error) {
@@ -236,7 +273,7 @@ func newAuditJobID() (string, error) {
 // not scan anything yet — RunJob (triggered by the client opening the SSE
 // stream) is what actually starts traffic flowing, mirroring every other
 // panel's "connecting is what starts it" rule.
-func (s *BulkPortAuditService) CreateJob(req BulkPortAuditRequest) (jobID string, targetCount int, portsTotal int, err error) {
+func (s *BulkPortAuditService) CreateJob(ctx context.Context, req BulkPortAuditRequest) (jobID string, targetCount int, portsTotal int, err error) {
 	targets, err := flattenAuditTargets(req.Devices)
 	if err != nil {
 		return "", 0, 0, err
@@ -258,6 +295,9 @@ func (s *BulkPortAuditService) CreateJob(req BulkPortAuditRequest) (jobID string
 		return "", 0, 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\" or \"ssh\"")}
 	}
 	if req.Origin == "ssh" {
+		if err := s.resolveSSHProfile(ctx, &req); err != nil {
+			return "", 0, 0, err
+		}
 		if _, err := validateHost(req.SSHHost); err != nil {
 			return "", 0, 0, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: errors.New("a valid SSH host is required")}
 		}

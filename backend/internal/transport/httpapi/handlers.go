@@ -442,7 +442,7 @@ func (r *Router) createBulkAuditJob(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	jobID, targetCount, portsTotal, err := r.deps.BulkPortAuditService.CreateJob(input)
+	jobID, targetCount, portsTotal, err := r.deps.BulkPortAuditService.CreateJob(req.Context(), input)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -495,6 +495,122 @@ func (r *Router) bulkAuditJobByID(w http.ResponseWriter, req *http.Request, tail
 		writeSSEEvent(w, service.BulkAuditEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
 		flusher.Flush()
 	}
+}
+
+func (r *Router) createCalibrationJob(w http.ResponseWriter, req *http.Request) {
+	var input struct {
+		Devices []service.AuditDevice `json:"devices"`
+	}
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	jobID, targetCount, err := r.deps.BulkPortAuditService.CreateCalibrationJob(input.Devices)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jobId":       jobID,
+		"targetCount": targetCount,
+	})
+}
+
+// calibrationJobByID handles .../bulk-audit/calibrate/{id}/stream — same
+// path-tail dispatch and SSE skeleton as bulkAuditJobByID.
+func (r *Router) calibrationJobByID(w http.ResponseWriter, req *http.Request, tail string) {
+	parts := strings.Split(tail, "/")
+	id := parts[0]
+
+	if id == "" || len(parts) != 2 || parts[1] != "stream" || req.Method != http.MethodGet {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Endpoint not found.", nil)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "Streaming responses are not supported.", nil)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	events := make(chan service.CalibrationEvent, 128)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.deps.BulkPortAuditService.RunCalibration(req.Context(), id, events)
+		close(events)
+	}()
+
+	for event := range events {
+		writeSSEEvent(w, event)
+		flusher.Flush()
+	}
+
+	if err := <-done; err != nil {
+		apiErr := apiErrorFromErr(err)
+		writeSSEEvent(w, service.CalibrationEvent{Type: "error", Code: apiErr.Code, Message: apiErr.Message})
+		flusher.Flush()
+	}
+}
+
+func (r *Router) testSSHConnection(w http.ResponseWriter, req *http.Request) {
+	var input service.BulkPortAuditRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	if err := r.deps.BulkPortAuditService.TestSSHConnection(req.Context(), input); err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (r *Router) createSSHProfile(w http.ResponseWriter, req *http.Request) {
+	var input service.SaveSSHProfileRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	profile, err := r.deps.SSHProfileService.Save(req.Context(), input)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, profile)
+}
+
+func (r *Router) listSSHProfiles(w http.ResponseWriter, req *http.Request) {
+	profiles, err := r.deps.SSHProfileService.List(req.Context())
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": profiles})
+}
+
+func (r *Router) sshProfileByID(w http.ResponseWriter, req *http.Request, tail string) {
+	parts := strings.Split(tail, "/")
+	id := parts[0]
+
+	if id == "" || len(parts) != 1 || req.Method != http.MethodDelete {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Endpoint not found.", nil)
+		return
+	}
+
+	if err := r.deps.SSHProfileService.Delete(req.Context(), id); err != nil {
+		handleError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (r *Router) listCaptureInterfaces(w http.ResponseWriter, req *http.Request) {
