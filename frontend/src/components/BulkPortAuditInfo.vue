@@ -3,8 +3,24 @@ import { BookOpen } from '@lucide/vue'
 
 const notes = [
   {
-    term: 'Neden "tek port, sırayla" değil de "grup hâlinde senkron"',
-    detail: 'Gerçekten tek bir portu tüm hedeflere denedikten sonra sıradaki porta geçmek, çoğu port kapalı/filtreliyse (production sunucularda beklenen durum) 65535 port için 30+ saat sürer. Bunun yerine her turda bir grup port (varsayılan 200) aynı anda tüm hedeflere denenir — "herkese eşit anda, dengeli yük" mantığı korunur, ama süre dakikalara iner.',
+    term: 'Neden "hedef başına hız" — asıl tespit riski toplam hız değil',
+    detail: 'Bir IDS/güvenlik duvarı, "bir kaynaktan kısa sürede bir hedefe çok sayıda farklı port" örüntüsüne bakar (bizim kendi IDS Monitor panelimizin yaptığı kontrol tam olarak bu). Bu yüzden her hedef IP, diğerlerinden bağımsız olarak kendi belirlediğin hızda (port/saniye) taranır — o hedefin gördüğü trafik hep yavaş ve sıradan kalır. Aynı anda birden fazla hedefi paralel taradığımız için toplam hız yine de hedef sayısıyla çarpılarak artar.',
+  },
+  {
+    term: 'Hız/gizlilik dengesi',
+    detail: 'Düşük bir hız (ör. 2-5 port/sn) her hedefin tarama izini düşük tutar ama "Tüm Portlar" gibi geniş kapsamlarda saatler sürebilir — bu, gerçek stealth tarayıcıların (ör. Nmap\'in yavaş zamanlama şablonları) da kabul ettiği doğal bir bedeldir. Hızı artırmak süreyi kısaltır ama her hedefin görünürlüğünü de artırır. Panel, seçtiğin kapsam ve hıza göre kaba bir süre tahmini gösterir.',
+  },
+  {
+    term: 'Yurt İçi/Yurt Dışı otomatik tespiti ve ayrı bekleme süreleri',
+    detail: 'Her hedef IP\'nin Türkiye\'ye mi (yurt içi) yoksa başka bir ülkeye mi (yurt dışı) ait olduğu otomatik tespit edilir — Türkiye\'ye tahsisli IP bloklarının statik bir listesine (kaynak: RIR delegation verisinden derlenen github.com/ipverse/rir-ip projesi, 2026-07-27 anlık görüntüsü) bakılır. Bu canlı/kesin bir GeoIP servisi DEĞİL — VPN/CDN arkasındaki ya da bu tarihten sonra tahsis edilmiş IP\'ler yanlış sınıflanabilir. "Gelişmiş Ayarlar"da yurt içi ve yurt dışı için ayrı port yanıt bekleme süresi (ms) ayarlanabilir: yurt içi hedeflerde RTT düşük olduğundan kısa bir süre (varsayılan 300ms) yeterli ve daha az eşzamanlı bağlantı (burst) gerektirir; yurt dışı hedeflerde RTT daha yüksek olabileceğinden daha uzun bir süre (varsayılan 800ms) gerekir — çok kısaltırsan gerçekten açık ama yavaş yanıt veren portlar yanlışlıkla "kapalı" görünebilir. Rapor tablosunda her hedefin hangi profille tarandığı "Konum" sütununda gösterilir.',
+  },
+  {
+    term: 'Gelişmiş Ayarlar: Toplam Eşzamanlı İstek',
+    detail: 'Hedef başına hız/burst sınırı (yukarıdaki notlar) sadece tek bir hedefin gördüğü trafiği düşük tutar — ama çok hedefli bir taramada (13+ IP), her hedef kendi başına birkaç bağlantıyı aynı anda açık tutabildiğinden, toplamda bu bilgisayarın (ya da SSH sunucusunun) açık tuttuğu bağlantı sayısı yükselir. Bu alan boş bırakıldığında, tüm iş genelinde aynı anda kaç bağlantının açık olabileceği, zaten ayarladığın hız ve hedef sayısına göre otomatik hesaplanır — ekstra bir yavaşlatma eklemez. Sadece kendi bilgisayarını/sunucunu korumak için elle daha düşük bir tavan koymak istersen bu alanı doldurmalısın; aksi halde (özellikle yüksek hızlarda) sabit düşük bir değer, ayarladığın hızdan bağımsız olarak taramayı gizlice yavaşlatabilir.',
+  },
+  {
+    term: 'Gelişmiş Ayarlar: Filtreli Portlar İçin Tekrar Deneme',
+    detail: 'Bir port yanıtsız/belirsiz (filtreli) çıkarsa — yani ne "açık" ne "kapalı" net değilse — bu ayar o portun otomatik olarak birkaç kez daha denenmesini sağlar. Kesin "açık" ya da "kapalı" (bağlantı reddedildi) sonuçlar hiçbir zaman tekrar denenmez. Varsayılan 0 (tekrar deneme yok); artırmak güvenilirliği artırır ama filtreli portlarda geçen süreyi de uzatır (her tekrar, port yanıt bekleme süresi kadar ek zaman ekler).',
   },
   {
     term: 'Özel port listesi/aralığı',

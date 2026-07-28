@@ -2,10 +2,12 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,20 +15,18 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"context"
-
 	"go-ip-calculator/backend/internal/domain/subnet"
 )
 
-const (
-	sshDialTimeout         = 10 * time.Second
-	remoteAuditConcurrency = 100 // "xargs -P" on the remote box; kept lower than the local engine's since the remote server's own resources are unknown
-)
+const sshDialTimeout = 10 * time.Second
 
 // remoteScriptLine is one JSON line the generated bash script prints to its
 // own stdout — the exact same "port_open"/"progress" shape runLocalAudit's
 // events carry, so both origins feed the same translation into
-// BulkAuditEvent further down.
+// BulkAuditEvent further down. Progress lines are per-target (IP), since
+// each target runs as its own independently-paced loop in the script —
+// Go aggregates them the same way runLocalAudit aggregates its own
+// per-target goroutines.
 type remoteScriptLine struct {
 	Type       string `json:"type"`
 	IP         string `json:"ip"`
@@ -39,9 +39,11 @@ type remoteScriptLine struct {
 // runRemoteSSHAudit connects to req.SSHHost and runs a hand-written bash
 // script there — no nmap/nc, just bash's own "/dev/tcp/host/port" pseudo-
 // device, which is builtin and present on virtually every Linux box. The
-// script's stdout is read line-by-line as it runs and translated into the
-// same BulkAuditEvent shape runLocalAudit emits, so the frontend can't
-// tell (and doesn't need to know) which origin actually produced them.
+// script paces each target independently (see buildRemoteAuditScript),
+// the same "slow trickle per target, run all targets at once" approach
+// runLocalAudit uses — the script's stdout is read line-by-line as it
+// runs and translated into the same BulkAuditEvent shape, so the frontend
+// can't tell (and doesn't need to know) which origin actually produced them.
 func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) error {
 	config, err := buildSSHClientConfig(req)
 	if err != nil {
@@ -79,7 +81,46 @@ func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPo
 		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
 
-	script := buildRemoteAuditScript(targets, ports, req.PortMode, req.BatchSize, remoteAuditConcurrency)
+	rate := req.TargetRateLimit
+	if rate <= 0 {
+		rate = defaultTargetPortsPerSecond
+	}
+	domesticMs := req.DialTimeoutDomesticMs
+	if domesticMs <= 0 {
+		domesticMs = defaultDialTimeoutDomesticMs
+	}
+	intlMs := req.DialTimeoutInternationalMs
+	if intlMs <= 0 {
+		intlMs = defaultDialTimeoutInternationalMs
+	}
+	domesticTimeoutSeconds := float64(domesticMs) / 1000.0
+	intlTimeoutSeconds := float64(intlMs) / 1000.0
+	delaySeconds := 1 / rate
+	maxInFlightFor := func(timeoutSeconds float64) int {
+		return int(math.Ceil(timeoutSeconds/delaySeconds)) + 4
+	}
+	portRetries := req.PortRetries
+	if portRetries < 0 {
+		portRetries = defaultPortRetries
+	}
+	maxConcurrentDials := req.MaxConcurrentDials
+	if maxConcurrentDials <= 0 {
+		// Same "auto, no extra throttling" default as runLocalAudit — sum
+		// each target's own burst size (domestic vs international).
+		sum := 0
+		for _, t := range targets {
+			ts := intlTimeoutSeconds
+			if t.isDomestic {
+				ts = domesticTimeoutSeconds
+			}
+			sum += maxInFlightFor(ts)
+		}
+		maxConcurrentDials = sum
+		if maxConcurrentDials > maxMaxConcurrentDials {
+			maxConcurrentDials = maxMaxConcurrentDials
+		}
+	}
+	script := buildRemoteAuditScript(targets, ports, req.PortMode, rate, domesticTimeoutSeconds, intlTimeoutSeconds, maxConcurrentDials, portRetries)
 	go func() {
 		_, _ = stdin.Write([]byte(script))
 		_ = stdin.Close()
@@ -97,6 +138,7 @@ func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPo
 	}()
 
 	openPorts := make(map[string][]int)
+	portsDoneByIP := make(map[string]int)
 	var mu sync.Mutex
 
 	scanner := bufio.NewScanner(stdout)
@@ -117,7 +159,14 @@ func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPo
 			mu.Unlock()
 			events <- BulkAuditEvent{Type: "port_open", IP: parsed.IP, Port: parsed.Port, DeviceName: parsed.Device}
 		case "progress":
-			events <- BulkAuditEvent{Type: "progress", PortsDone: parsed.PortsDone, PortsTotal: parsed.PortsTotal}
+			mu.Lock()
+			portsDoneByIP[parsed.IP] = parsed.PortsDone
+			sum := 0
+			for _, d := range portsDoneByIP {
+				sum += d
+			}
+			mu.Unlock()
+			events <- BulkAuditEvent{Type: "progress", PortsDone: sum / len(targets), PortsTotal: parsed.PortsTotal}
 		}
 	}
 
@@ -159,81 +208,162 @@ func buildSSHClientConfig(req BulkPortAuditRequest) (*ssh.ClientConfig, error) {
 	}, nil
 }
 
-// buildRemoteAuditScript renders a self-contained bash script. Every piece
-// of caller-controlled text (IPs, device names) is base64-encoded before
+// buildRemoteAuditScript renders a self-contained bash script that mirrors
+// runLocalAudit's approach exactly: one independent, paced loop per target
+// IP, all running concurrently as background jobs. Every piece of
+// caller-controlled text (IPs, device names) is base64-encoded before
 // being embedded and only decoded inside the script right before use —
 // this sidesteps shell-quoting/injection concerns entirely rather than
-// trying to escape arbitrary device names correctly.
-func buildRemoteAuditScript(targets []auditTarget, ports []int, portMode string, batchSize int, concurrency int) string {
+// trying to escape arbitrary device names correctly. Dial timeout (and the
+// burst size derived from it) is per-target — domestic vs international,
+// same as runLocalAudit — so each target's row in TARGETS_B64 carries its
+// own timeout/max-inflight values rather than reading a single global one.
+func buildRemoteAuditScript(targets []auditTarget, ports []int, portMode string, portsPerSecond float64, domesticTimeoutSeconds float64, intlTimeoutSeconds float64, maxConcurrentDials int, portRetries int) string {
+	delaySeconds := 1 / portsPerSecond
+	maxInFlightFor := func(timeoutSeconds float64) int {
+		return int(math.Ceil(timeoutSeconds/delaySeconds)) + 4
+	}
+
 	var b strings.Builder
 	b.WriteString("#!/usr/bin/env bash\nset -u\n")
-	fmt.Fprintf(&b, "BATCH_SIZE=%d\nCONCURRENCY=%d\n", batchSize, concurrency)
+	fmt.Fprintf(&b, "DELAY=%s\n", strconv.FormatFloat(delaySeconds, 'f', -1, 64))
+	fmt.Fprintf(&b, "MAX_CONCURRENT_DIALS=%d\n", maxConcurrentDials)
+	fmt.Fprintf(&b, "PORT_RETRIES=%d\n", portRetries)
+
+	// A FIFO-backed counting semaphore (fd 9) — the classic bash pattern
+	// for bounding concurrency across background jobs. It's set up once
+	// here, before any `process_target &` is forked, so every target's
+	// subshells (and every port probe within them) inherit the same fd
+	// and are drawing from one shared, job-wide pool of tokens — this is
+	// what makes MAX_CONCURRENT_DIALS a true global cap rather than a
+	// per-target one (that's MAX_INFLIGHT's job, separately).
+	b.WriteString(`
+AUDIT_SEM_FIFO=$(mktemp -u)
+mkfifo "$AUDIT_SEM_FIFO"
+exec 9<>"$AUDIT_SEM_FIFO"
+rm -f "$AUDIT_SEM_FIFO"
+for _ in $(seq 1 "$MAX_CONCURRENT_DIALS"); do echo >&9; done
+`)
 
 	b.WriteString("read -r -d '' TARGETS_B64 <<'EOF_TARGETS' || true\n")
 	for _, t := range targets {
-		fmt.Fprintf(&b, "%s %s\n", base64.StdEncoding.EncodeToString([]byte(t.ip)), base64.StdEncoding.EncodeToString([]byte(t.deviceName)))
+		timeoutSeconds := intlTimeoutSeconds
+		if t.isDomestic {
+			timeoutSeconds = domesticTimeoutSeconds
+		}
+		maxInFlight := maxInFlightFor(timeoutSeconds)
+		fmt.Fprintf(&b, "%s %s %s %d\n",
+			base64.StdEncoding.EncodeToString([]byte(t.ip)),
+			base64.StdEncoding.EncodeToString([]byte(t.deviceName)),
+			strconv.FormatFloat(timeoutSeconds, 'f', -1, 64),
+			maxInFlight)
 	}
 	b.WriteString("EOF_TARGETS\n")
 
 	b.WriteString(`
 declare -a IPS=()
 declare -a DEVICES_B64=()
-while read -r ipb64 devb64; do
+declare -a TIMEOUTS=()
+declare -a MAX_INFLIGHTS=()
+while read -r ipb64 devb64 timeout_sec max_inflight; do
   [ -z "${ipb64:-}" ] && continue
   IPS+=("$(printf '%s' "$ipb64" | base64 -d)")
   DEVICES_B64+=("$devb64")
+  TIMEOUTS+=("$timeout_sec")
+  MAX_INFLIGHTS+=("$max_inflight")
 done <<< "$TARGETS_B64"
-
-check_one() {
-  local ip="$1" port="$2" devb64="$3"
-  if timeout 2 bash -c 'echo > /dev/tcp/"$0"/"$1"' "$ip" "$port" 2>/dev/null; then
-    local dev
-    dev=$(printf '%s' "$devb64" | base64 -d)
-    dev=${dev//\"/\\\"}
-    printf '{"type":"port_open","ip":"%s","port":%s,"device":"%s"}\n' "$ip" "$port" "$dev"
-  fi
-}
-export -f check_one
-
-run_batch() {
-  local -a batch_ports=("$@")
-  {
-    for p in "${batch_ports[@]}"; do
-      for i in "${!IPS[@]}"; do
-        printf '%s %s %s\n' "${IPS[$i]}" "$p" "${DEVICES_B64[$i]}"
-      done
-    done
-  } | xargs -P "$CONCURRENCY" -n 3 bash -c 'check_one "$0" "$1" "$2"'
-}
 `)
 
 	if portMode == "full" {
-		b.WriteString(`
-PORTS_TOTAL=65535
-port=1
-while [ $port -le $PORTS_TOTAL ]; do
-  end=$((port + BATCH_SIZE - 1))
-  [ $end -gt $PORTS_TOTAL ] && end=$PORTS_TOTAL
-  run_batch $(seq $port $end)
-  printf '{"type":"progress","portsDone":%d,"portsTotal":%d}\n' "$end" "$PORTS_TOTAL"
-  port=$((end + 1))
-done
-`)
+		b.WriteString("mapfile -t PORTS < <(seq 1 65535)\n")
 	} else {
 		portStrings := make([]string, len(ports))
 		for i, p := range ports {
 			portStrings[i] = strconv.Itoa(p)
 		}
-		fmt.Fprintf(&b, "\nPORTS=(%s)\nPORTS_TOTAL=${#PORTS[@]}\nidx=0\nwhile [ $idx -lt $PORTS_TOTAL ]; do\n", strings.Join(portStrings, " "))
-		b.WriteString(`  batch=("${PORTS[@]:$idx:$BATCH_SIZE}")
-  run_batch "${batch[@]}"
-  idx=$((idx + BATCH_SIZE))
-  done_count=$idx
-  [ $done_count -gt $PORTS_TOTAL ] && done_count=$PORTS_TOTAL
-  printf '{"type":"progress","portsDone":%d,"portsTotal":%d}\n' "$done_count" "$PORTS_TOTAL"
-done
-`)
+		fmt.Fprintf(&b, "PORTS=(%s)\n", strings.Join(portStrings, " "))
 	}
+
+	// process_target loops through every port for exactly one IP, firing
+	// each probe as a background subshell and sleeping the fixed "$DELAY"
+	// every iteration regardless of how long that probe takes — the next
+	// port is always on schedule, mirroring runLocalAudit's async model.
+	// Its own timeout/max-inflight (3rd/4th args, domestic vs
+	// international — see TARGETS_B64 above) bound how many of this
+	// target's own probes can be outstanding at once (sized so a probe
+	// taking the full timeout never waits for a slot — a safety valve,
+	// not a normal-case throttle), enforced with `wait -n` (bash >=4.3).
+	// Progress is reported roughly 20 times per target rather than after
+	// every single port, to avoid flooding the SSH session's stdout with
+	// one JSON line per port.
+	//
+	// Each probe subshell takes one token from the global fd-9 semaphore
+	// per attempt (not for its whole retry sequence), retrying up to
+	// PORT_RETRIES times only when the result is ambiguous. /dev/tcp
+	// doesn't distinguish "connection refused" from "timed out" by exit
+	// code, so elapsed time is used as a stand-in for Go's
+	// isConnectionRefused check: a fast failure is treated as a
+	// definitive "closed" (no retry), one that ran close to the full
+	// timeout is treated as "filtered" (retry-eligible).
+	b.WriteString(`
+PORTS_TOTAL=${#PORTS[@]}
+PROGRESS_EVERY=$(( PORTS_TOTAL / 20 ))
+[ "$PROGRESS_EVERY" -lt 1 ] && PROGRESS_EVERY=1
+
+process_target() {
+  local ip="$1" devb64="$2" timeout_sec="$3" max_inflight="$4"
+  local dev
+  dev=$(printf '%s' "$devb64" | base64 -d)
+  dev=${dev//\"/\\\"}
+  local filtered_threshold_ns
+  filtered_threshold_ns=$(awk "BEGIN{printf \"%d\", $timeout_sec*1000000000*0.9}")
+  local i=0 inflight=0
+  for p in "${PORTS[@]}"; do
+    (
+      attempt=0
+      result="filtered"
+      while [ "$attempt" -le "$PORT_RETRIES" ]; do
+        read -u 9
+        start_ns=$(date +%s%N)
+        if timeout "$timeout_sec" bash -c 'echo > /dev/tcp/"$0"/"$1"' "$ip" "$p" 2>/dev/null; then
+          echo >&9
+          result="open"
+          break
+        fi
+        elapsed_ns=$(( $(date +%s%N) - start_ns ))
+        echo >&9
+        if [ "$elapsed_ns" -lt "$filtered_threshold_ns" ]; then
+          result="closed"
+          break
+        fi
+        attempt=$((attempt + 1))
+      done
+      if [ "$result" = "open" ]; then
+        printf '{"type":"port_open","ip":"%s","port":%s,"device":"%s"}\n' "$ip" "$p" "$dev"
+      fi
+    ) &
+    inflight=$((inflight + 1))
+    if [ "$inflight" -ge "$max_inflight" ]; then
+      wait -n
+      inflight=$((inflight - 1))
+    fi
+    i=$((i + 1))
+    if [ $((i % PROGRESS_EVERY)) -eq 0 ] || [ "$i" -eq "$PORTS_TOTAL" ]; then
+      printf '{"type":"progress","ip":"%s","portsDone":%d,"portsTotal":%d}\n' "$ip" "$i" "$PORTS_TOTAL"
+    fi
+    if [ "$i" -lt "$PORTS_TOTAL" ]; then
+      sleep "$DELAY"
+    fi
+  done
+  wait
+}
+export -f process_target
+
+for i in "${!IPS[@]}"; do
+  process_target "${IPS[$i]}" "${DEVICES_B64[$i]}" "${TIMEOUTS[$i]}" "${MAX_INFLIGHTS[$i]}" &
+done
+wait
+`)
 
 	return b.String()
 }

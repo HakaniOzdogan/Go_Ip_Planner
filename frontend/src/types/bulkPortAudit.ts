@@ -13,7 +13,16 @@ export type BulkPortAuditRequest = {
   devices: AuditDevice[]
   portMode: PortMode
   customPorts?: string
-  batchSize?: number
+  /** Ports per second each individual target is probed at (not overall throughput). */
+  targetRateLimit?: number
+  /** How long (ms) a filtered/silent port is waited on before being counted as not-open, for targets auto-detected as domestic (Turkey). Unset falls back to 300ms. */
+  dialTimeoutDomesticMs?: number
+  /** Same, for targets auto-detected as international. Unset falls back to 800ms. */
+  dialTimeoutInternationalMs?: number
+  /** Total connection attempts allowed in flight across the whole job (every target combined). Unset falls back to an auto-computed value. */
+  maxConcurrentDials?: number
+  /** Extra attempts a filtered/ambiguous port gets before being accepted as final. Open/closed results are never retried. Unset falls back to 0 (no retries). */
+  portRetries?: number
   origin: ScanOrigin
   sshHost?: string
   sshPort?: number
@@ -35,6 +44,7 @@ export type AuditTargetResult = {
   customerName: string
   dealerName: string
   openPorts: number[]
+  isDomestic: boolean
 }
 
 export type BulkPortAuditResult = {

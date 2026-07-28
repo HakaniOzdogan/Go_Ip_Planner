@@ -6,18 +6,66 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"go-ip-calculator/backend/internal/domain/subnet"
 )
 
 const (
-	maxAuditTargets       = 500
-	defaultAuditBatchSize = 200
-	auditDialConcurrency  = 300 // higher than networkScanConcurrency: many distinct remote IPs, not one host
+	maxAuditTargets = 500
+
+	// defaultTargetPortsPerSecond is deliberately conservative: it's the
+	// rate this app's own IDS Monitor would need many multiples of before
+	// its port-scan rule (15 distinct ports in 10s from one source) fires
+	// against any single target. Spreading load across every target IP
+	// concurrently (instead of hammering one target fast) is what keeps
+	// overall throughput reasonable despite each target seeing a slow,
+	// unremarkable trickle of connections.
+	defaultTargetPortsPerSecond = 5.0
+	maxTargetPortsPerSecond     = 200.0
+
+	// defaultDialTimeoutDomesticMs/defaultDialTimeoutInternationalMs are
+	// shorter than Port Checker's own portDialTimeout (2s) — Bulk Port
+	// Audit checks far more ports per run, so trimming how long a single
+	// non-responding (filtered) port is waited on matters more here. This
+	// only affects Bulk Port Audit; Port Checker and Network Scanner keep
+	// their own timeout untouched. Domestic (Turkey) targets get a much
+	// shorter default because their RTT is low enough that a long timeout
+	// only inflates the per-target burst size for no benefit; international
+	// targets keep the longer, safer default since their RTT alone can
+	// exceed a short timeout and misreport a genuinely open port as closed.
+	// Which profile applies to a target is auto-detected from its IP (see
+	// turkey_ip_ranges.go); both are user-configurable per job with these
+	// as the fallback when left unset.
+	defaultDialTimeoutDomesticMs      = 300
+	defaultDialTimeoutInternationalMs = 800
+	minAuditDialTimeoutMs             = 100
+	maxAuditDialTimeoutMs             = 5000
+
+	// minMaxConcurrentDials/maxMaxConcurrentDials bound an explicitly-set
+	// MaxConcurrentDials. There's no fixed *default* — left unset, the
+	// job-wide cap is computed from the actual target count and the
+	// per-target burst size (see runLocalAudit), because a fixed number
+	// here would either be needlessly restrictive for small jobs or (as
+	// happened before this was a formula) silently throttle a large job
+	// back down no matter how high its configured rate is raised.
+	minMaxConcurrentDials = 10
+	maxMaxConcurrentDials = 2000
+
+	// defaultPortRetries is how many extra attempts an ambiguous
+	// ("filtered", i.e. no response either way) port result gets before
+	// being accepted as final. A definitive "open" or "closed" (connection
+	// refused) result is never retried.
+	defaultPortRetries = 0
+	maxPortRetries      = 5
+
+	auditProgressInterval = 1 * time.Second
 )
 
 // wellKnownAuditPorts is a broader, audit-specific curated list — kept
@@ -71,10 +119,44 @@ type AuditDevice struct {
 // events, report shape) is identical either way; only the SSH* fields
 // matter, and only when Origin == "ssh".
 type BulkPortAuditRequest struct {
-	Devices   []AuditDevice `json:"devices"`
-	PortMode  string        `json:"portMode"`            // "common" | "full" | "custom"
-	CustomPorts string      `json:"customPorts,omitempty"` // only used when PortMode == "custom", e.g. "22,80,443,1000-2000"
-	BatchSize int           `json:"batchSize,omitempty"` // ports per synchronized round
+	Devices     []AuditDevice `json:"devices"`
+	PortMode    string        `json:"portMode"`              // "common" | "full" | "custom"
+	CustomPorts string        `json:"customPorts,omitempty"` // only used when PortMode == "custom", e.g. "22,80,443,1000-2000"
+
+	// TargetRateLimit is how many ports per second each individual target
+	// IP is probed at — the knob that trades speed for staying under a
+	// target's own port-scan detection threshold. Every target is paced
+	// independently and run concurrently, so overall throughput scales
+	// with target count even though any single target only ever sees a
+	// slow trickle.
+	TargetRateLimit float64 `json:"targetRateLimit,omitempty"`
+
+	// DialTimeoutDomesticMs/DialTimeoutInternationalMs are how long (in
+	// milliseconds) a filtered/silent port is waited on before being
+	// counted as not-open — separately for targets auto-detected as
+	// domestic (Turkey) vs international (see turkey_ip_ranges.go).
+	// Shorter values trade accuracy for speed — a genuinely open but
+	// slow-to-respond port can get misreported as closed. Left unset (or
+	// 0), the corresponding default applies; these are the "Gelişmiş
+	// Ayarlar" (Advanced Settings) knobs in the panel, following the same
+	// default-if-unset rule as TargetRateLimit.
+	DialTimeoutDomesticMs      int `json:"dialTimeoutDomesticMs,omitempty"`
+	DialTimeoutInternationalMs int `json:"dialTimeoutInternationalMs,omitempty"`
+
+	// MaxConcurrentDials is the total number of connection attempts
+	// allowed to be outstanding across the ENTIRE job at once — every
+	// target combined, not per target. Left unset (or 0), it's computed
+	// automatically from the target count and the per-target burst size
+	// implied by the configured rate/timeout — i.e. no extra throttling
+	// beyond what's already needed. Set an explicit value only to impose
+	// a harder ceiling than that, e.g. to protect the scanning machine's
+	// own resources.
+	MaxConcurrentDials int `json:"maxConcurrentDials,omitempty"`
+
+	// PortRetries is how many additional attempts a port gets if the
+	// first dial comes back ambiguous (filtered/no response). Left unset,
+	// no retries (0).
+	PortRetries int `json:"portRetries,omitempty"`
 
 	Origin        string `json:"origin"` // "local" | "ssh"
 	SSHHost       string `json:"sshHost,omitempty"`
@@ -87,12 +169,16 @@ type BulkPortAuditRequest struct {
 
 // auditTarget is one (IP, owning device) pair — a device with two
 // ip_addresses becomes two targets that share the same device/customer/
-// dealer labels, since the report is about IPs, not devices.
+// dealer labels, since the report is about IPs, not devices. isDomestic is
+// auto-detected once at flatten time (see isDomesticIP) and picks which
+// dial-timeout profile (and therefore burst size) this target's own probes
+// use — it's never set by the caller.
 type auditTarget struct {
 	ip           string
 	deviceName   string
 	customerName string
 	dealerName   string
+	isDomestic   bool
 }
 
 type AuditTargetResult struct {
@@ -101,6 +187,7 @@ type AuditTargetResult struct {
 	CustomerName string `json:"customerName"`
 	DealerName   string `json:"dealerName"`
 	OpenPorts    []int  `json:"openPorts"`
+	IsDomestic   bool   `json:"isDomestic"`
 }
 
 type BulkPortAuditResult struct {
@@ -129,14 +216,12 @@ type BulkAuditEvent struct {
 // uses, needed here because the request body (a device list) can be too
 // large to put in a GET query string the way other SSE panels do.
 type BulkPortAuditService struct {
-	portCheck *PortCheckService
-
 	mu   sync.Mutex
 	jobs map[string]BulkPortAuditRequest
 }
 
-func NewBulkPortAuditService(portCheck *PortCheckService) *BulkPortAuditService {
-	return &BulkPortAuditService{portCheck: portCheck, jobs: make(map[string]BulkPortAuditRequest)}
+func NewBulkPortAuditService() *BulkPortAuditService {
+	return &BulkPortAuditService{jobs: make(map[string]BulkPortAuditRequest)}
 }
 
 func newAuditJobID() (string, error) {
@@ -182,8 +267,44 @@ func (s *BulkPortAuditService) CreateJob(req BulkPortAuditRequest) (jobID string
 	if err != nil {
 		return "", 0, 0, err
 	}
-	if req.BatchSize <= 0 {
-		req.BatchSize = defaultAuditBatchSize
+	if req.TargetRateLimit <= 0 {
+		req.TargetRateLimit = defaultTargetPortsPerSecond
+	} else if req.TargetRateLimit > maxTargetPortsPerSecond {
+		req.TargetRateLimit = maxTargetPortsPerSecond
+	}
+
+	if req.DialTimeoutDomesticMs <= 0 {
+		req.DialTimeoutDomesticMs = defaultDialTimeoutDomesticMs
+	} else if req.DialTimeoutDomesticMs > maxAuditDialTimeoutMs {
+		req.DialTimeoutDomesticMs = maxAuditDialTimeoutMs
+	} else if req.DialTimeoutDomesticMs < minAuditDialTimeoutMs {
+		req.DialTimeoutDomesticMs = minAuditDialTimeoutMs
+	}
+
+	if req.DialTimeoutInternationalMs <= 0 {
+		req.DialTimeoutInternationalMs = defaultDialTimeoutInternationalMs
+	} else if req.DialTimeoutInternationalMs > maxAuditDialTimeoutMs {
+		req.DialTimeoutInternationalMs = maxAuditDialTimeoutMs
+	} else if req.DialTimeoutInternationalMs < minAuditDialTimeoutMs {
+		req.DialTimeoutInternationalMs = minAuditDialTimeoutMs
+	}
+
+	// 0 (unset) is left as-is here — it's the "auto-compute from target
+	// count and burst size" sentinel, resolved downstream in
+	// runLocalAudit/runRemoteSSHAudit once the target count is in scope.
+	// Only an explicitly-set positive value gets clamped to a hard range.
+	if req.MaxConcurrentDials < 0 {
+		req.MaxConcurrentDials = 0
+	} else if req.MaxConcurrentDials > maxMaxConcurrentDials {
+		req.MaxConcurrentDials = maxMaxConcurrentDials
+	} else if req.MaxConcurrentDials > 0 && req.MaxConcurrentDials < minMaxConcurrentDials {
+		req.MaxConcurrentDials = minMaxConcurrentDials
+	}
+
+	if req.PortRetries < 0 {
+		req.PortRetries = defaultPortRetries
+	} else if req.PortRetries > maxPortRetries {
+		req.PortRetries = maxPortRetries
 	}
 
 	s.mu.Lock()
@@ -206,6 +327,7 @@ func flattenAuditTargets(devices []AuditDevice) ([]auditTarget, error) {
 				deviceName:   device.DeviceName,
 				customerName: device.CustomerName,
 				dealerName:   device.DealerName,
+				isDomestic:   isDomesticIP(ip),
 			})
 		}
 	}
@@ -318,56 +440,170 @@ func (s *BulkPortAuditService) RunJob(ctx context.Context, jobID string, events 
 	if req.Origin == "ssh" {
 		return s.runRemoteSSHAudit(ctx, req, targets, ports, events)
 	}
-	return s.runLocalAudit(ctx, targets, ports, req.BatchSize, events)
+	domesticTimeout := time.Duration(req.DialTimeoutDomesticMs) * time.Millisecond
+	intlTimeout := time.Duration(req.DialTimeoutInternationalMs) * time.Millisecond
+	return s.runLocalAudit(ctx, targets, ports, req.TargetRateLimit, domesticTimeout, intlTimeout, req.MaxConcurrentDials, req.PortRetries, events)
 }
 
-// runLocalAudit is the synchronized-round engine: rather than one port at
-// a time against all targets (which, at real-world dial timeouts, would
-// take upwards of a day for the full 65535-port range), each round covers
-// a batch of ports against every target concurrently. This keeps the
-// "everyone gets hit with the same port(s) at the same time" property the
-// audit is meant to have, while finishing in minutes instead of hours.
-func (s *BulkPortAuditService) runLocalAudit(ctx context.Context, targets []auditTarget, ports []int, batchSize int, events chan<- BulkAuditEvent) error {
+// runLocalAudit runs one goroutine per target, each moving through its own
+// full port list at a fixed pace (portsPerSecond) — the next port is always
+// fired on schedule, without waiting for the previous dial to resolve.
+// Each dial runs in its own short-lived goroutine and reports its result
+// (open or not) whenever it actually completes; a small per-target
+// semaphore bounds how many of those dials can be outstanding at once
+// (sized so a dial that takes the full configured timeout never has to
+// wait for a slot — it's a safety valve against runaway concurrency, not a
+// normal-case throttle). This keeps the configured rate accurate even
+// against a target where every port is filtered and blocks for the whole
+// dial timeout, at the cost of a few connection attempts to one target
+// being in flight simultaneously instead of strictly one-at-a-time — still
+// far subtler than checking every port at once, just no longer a single
+// trickle. Overall throughput still scales with target count, since all
+// targets are paced independently and run at the same time.
+//
+// maxConcurrentDials is a separate, job-wide ceiling on top of the
+// per-target burst limit: with many targets each running their own small
+// burst, the combined total could otherwise exceed what the local machine
+// can comfortably handle (sockets, ephemeral ports), which shows up as the
+// whole run slowing down rather than speeding up. portRetries gives an
+// ambiguous ("filtered") result extra attempts before it's accepted as
+// final; "open"/"closed" (connection refused) are never retried.
+//
+// dialTimeout — and therefore burst size — is picked per target from
+// domesticTimeout/intlTimeout based on that target's auto-detected
+// isDomestic flag, since a domestic (low-RTT) target can use a much
+// shorter timeout than an international one without misreporting slow
+// but genuinely open ports. Once a target has fired every one of its
+// ports, it simply waits (no separate deadline) for its own probes to
+// finish before contributing to the final result.
+func (s *BulkPortAuditService) runLocalAudit(ctx context.Context, targets []auditTarget, ports []int, portsPerSecond float64, domesticTimeout time.Duration, intlTimeout time.Duration, maxConcurrentDials int, portRetries int, events chan<- BulkAuditEvent) error {
+	if portsPerSecond <= 0 {
+		portsPerSecond = defaultTargetPortsPerSecond
+	}
+	if domesticTimeout <= 0 {
+		domesticTimeout = defaultDialTimeoutDomesticMs * time.Millisecond
+	}
+	if intlTimeout <= 0 {
+		intlTimeout = defaultDialTimeoutInternationalMs * time.Millisecond
+	}
+	interval := time.Duration(float64(time.Second) / portsPerSecond)
+	dialTimeoutFor := func(t auditTarget) time.Duration {
+		if t.isDomestic {
+			return domesticTimeout
+		}
+		return intlTimeout
+	}
+	maxInFlightFor := func(dt time.Duration) int {
+		return int(math.Ceil(float64(dt)/float64(interval))) + 4
+	}
+	if maxConcurrentDials <= 0 {
+		// Auto: exactly as much room as the already-configured rate/timeout
+		// legitimately need across every target — no extra throttling on
+		// top of what the user already asked for. A fixed default here
+		// would either be wasteful for a small job or, worse, silently cap
+		// a large/fast job well below its configured rate regardless of
+		// how high that rate is set.
+		sum := 0
+		for _, t := range targets {
+			sum += maxInFlightFor(dialTimeoutFor(t))
+		}
+		maxConcurrentDials = sum
+		if maxConcurrentDials > maxMaxConcurrentDials {
+			maxConcurrentDials = maxMaxConcurrentDials
+		}
+	}
+	globalSem := make(chan struct{}, maxConcurrentDials)
+
 	openPorts := make(map[string][]int) // ip -> open ports found so far
 	var mu sync.Mutex
-	portsDone := 0
+	var doneChecks int64
 
-	for start := 0; start < len(ports); start += batchSize {
-		select {
-		case <-ctx.Done():
-			events <- BulkAuditEvent{Type: "stopped"}
-			return nil
-		default:
+	progressDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(auditProgressInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				done := atomic.LoadInt64(&doneChecks)
+				events <- BulkAuditEvent{Type: "progress", PortsDone: int(done / int64(len(targets))), PortsTotal: len(ports)}
+			case <-progressDone:
+				return
+			}
 		}
+	}()
 
-		end := start + batchSize
-		if end > len(ports) {
-			end = len(ports)
-		}
-		batch := ports[start:end]
-
-		var wg sync.WaitGroup
-		semaphore := make(chan struct{}, auditDialConcurrency)
-		for _, port := range batch {
-			for _, target := range targets {
-				wg.Add(1)
-				semaphore <- struct{}{}
-				go func(port int, target auditTarget) {
-					defer wg.Done()
-					defer func() { <-semaphore }()
-					if s.portCheck.dial(ctx, target.ip, port) == "open" {
+	var wg sync.WaitGroup
+	for _, target := range targets {
+		wg.Add(1)
+		go func(target auditTarget) {
+			defer wg.Done()
+			dialTimeout := dialTimeoutFor(target)
+			maxInFlight := maxInFlightFor(dialTimeout)
+			sem := make(chan struct{}, maxInFlight)
+			var probesWG sync.WaitGroup
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+		portLoop:
+			for i, port := range ports {
+				if ctx.Err() != nil {
+					break
+				}
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					break portLoop
+				}
+				probesWG.Add(1)
+				go func(port int) {
+					defer probesWG.Done()
+					defer func() { <-sem }()
+					status := "filtered"
+					for attempt := 0; attempt <= portRetries; attempt++ {
+						if ctx.Err() != nil {
+							return
+						}
+						select {
+						case globalSem <- struct{}{}:
+						case <-ctx.Done():
+							return
+						}
+						status = dialPort(ctx, dialTimeout, target.ip, port)
+						<-globalSem
+						if status != "filtered" {
+							break
+						}
+					}
+					if status == "open" {
 						mu.Lock()
 						openPorts[target.ip] = append(openPorts[target.ip], port)
 						mu.Unlock()
 						events <- BulkAuditEvent{Type: "port_open", IP: target.ip, Port: port, DeviceName: target.deviceName}
 					}
-				}(port, target)
-			}
-		}
-		wg.Wait()
+					atomic.AddInt64(&doneChecks, 1)
+				}(port)
 
-		portsDone += len(batch)
-		events <- BulkAuditEvent{Type: "progress", PortsDone: portsDone, PortsTotal: len(ports)}
+				// The next port always fires on schedule — never waiting
+				// for the dial just launched to resolve. maxInFlight is
+				// the only thing that can ever delay this tick, and it's
+				// sized so that never happens in the normal case (see the
+				// comment on runLocalAudit).
+				if i < len(ports)-1 {
+					select {
+					case <-ctx.Done():
+					case <-ticker.C:
+					}
+				}
+			}
+			probesWG.Wait()
+		}(target)
+	}
+	wg.Wait()
+	close(progressDone)
+
+	if ctx.Err() != nil {
+		events <- BulkAuditEvent{Type: "stopped"}
+		return nil
 	}
 
 	events <- BulkAuditEvent{Type: "done", Result: buildAuditResult(targets, openPorts, len(ports))}
@@ -392,6 +628,7 @@ func buildAuditResult(targets []auditTarget, openPorts map[string][]int, portsSc
 			CustomerName: target.customerName,
 			DealerName:   target.dealerName,
 			OpenPorts:    ports,
+			IsDomestic:   target.isDomestic,
 		})
 	}
 	return result

@@ -109,7 +109,17 @@ func (s *PortCheckService) ScanPorts(ctx context.Context, request PortScanReques
 }
 
 func (s *PortCheckService) dial(ctx context.Context, host string, port int) string {
-	dialer := net.Dialer{Timeout: s.dialTimeout}
+	return dialPort(ctx, s.dialTimeout, host, port)
+}
+
+// dialPort is the shared "is this port open" probe every port-scanning
+// feature in this package uses. It takes its timeout as a parameter
+// (rather than being a fixed method on one service) so a feature that
+// needs a different latency/accuracy trade-off — Bulk Port Audit's
+// per-target pacing, for instance — can use a shorter timeout without
+// changing what Port Checker/Network Scanner do.
+func dialPort(ctx context.Context, timeout time.Duration, host string, port int) string {
+	dialer := net.Dialer{Timeout: timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		if isConnectionRefused(err) {

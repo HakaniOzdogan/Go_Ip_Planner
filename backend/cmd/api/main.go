@@ -35,7 +35,7 @@ func main() {
 	mailReceiverService := service.NewMailReceiverService()
 	firewallService := service.NewFirewallService()
 	idsService := service.NewIDSService()
-	bulkPortAuditService := service.NewBulkPortAuditService(portCheckService)
+	bulkPortAuditService := service.NewBulkPortAuditService()
 	packetCaptureService := service.NewPacketCaptureService()
 	packetSenderService := service.NewPacketSenderService()
 

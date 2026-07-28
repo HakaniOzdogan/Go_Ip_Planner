@@ -43,7 +43,12 @@ function importFromJSON() {
 
 const portMode = ref<PortMode>('common')
 const customPorts = ref('')
-const batchSize = ref(200)
+const targetRateLimit = ref(5)
+const showAdvanced = ref(false)
+const dialTimeoutDomesticMs = ref<number | null>(null)
+const dialTimeoutInternationalMs = ref<number | null>(null)
+const maxConcurrentDials = ref<number | null>(null)
+const portRetries = ref<number | null>(null)
 const origin = ref<ScanOrigin>('local')
 const sshHost = ref('')
 const sshPort = ref(22)
@@ -76,7 +81,11 @@ function buildRequest() {
     devices: cleanDevices,
     portMode: portMode.value,
     customPorts: portMode.value === 'custom' ? customPorts.value.trim() : undefined,
-    batchSize: batchSize.value || undefined,
+    targetRateLimit: targetRateLimit.value || undefined,
+    dialTimeoutDomesticMs: dialTimeoutDomesticMs.value || undefined,
+    dialTimeoutInternationalMs: dialTimeoutInternationalMs.value || undefined,
+    maxConcurrentDials: maxConcurrentDials.value || undefined,
+    portRetries: portRetries.value ?? undefined,
     origin: origin.value,
     sshHost: origin.value === 'ssh' ? sshHost.value.trim() : undefined,
     sshPort: origin.value === 'ssh' ? sshPort.value : undefined,
@@ -88,6 +97,44 @@ function buildRequest() {
 }
 
 const hasAnyIP = computed(() => devices.value.some((d) => d.ip_addresses.some((ip) => ip.trim())))
+
+// WELL_KNOWN_PORT_COUNT mirrors the backend's own curated list length —
+// only used to give the user a rough time estimate before starting, never
+// sent to the server (the server computes the real count itself).
+const WELL_KNOWN_PORT_COUNT = 240
+
+function estimateCustomPortCount(spec: string): number {
+  let count = 0
+  for (const token of spec.split(',')) {
+    const trimmed = token.trim()
+    if (!trimmed) continue
+    const [start, end] = trimmed.split('-').map((n) => parseInt(n.trim(), 10))
+    if (!isNaN(start) && !isNaN(end)) {
+      count += Math.max(0, end - start + 1)
+    } else if (!isNaN(start)) {
+      count += 1
+    }
+  }
+  return count
+}
+
+const estimatedPortCount = computed(() => {
+  if (portMode.value === 'full') return 65535
+  if (portMode.value === 'custom') return estimateCustomPortCount(customPorts.value) || 0
+  return WELL_KNOWN_PORT_COUNT
+})
+
+// Every target is paced independently and runs concurrently, so the wall-
+// clock estimate only depends on ports-per-target ÷ rate — not on how
+// many targets there are.
+const estimatedDuration = computed(() => {
+  const rate = targetRateLimit.value || 5
+  const seconds = Math.ceil(estimatedPortCount.value / rate)
+  if (seconds < 60) return `~${seconds} sn`
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `~${minutes} dk`
+  return `~${(minutes / 60).toFixed(1)} saat`
+})
 
 async function start() {
   if (running.value || !hasAnyIP.value) return
@@ -159,10 +206,10 @@ function toggleGroup(key: string) {
 
 function exportCSV() {
   if (!result.value) return
-  const rows = [['Bayi', 'Müşteri', 'Cihaz', 'IP', 'Açık Portlar']]
+  const rows = [['Bayi', 'Müşteri', 'Cihaz', 'IP', 'Konum', 'Açık Portlar']]
   for (const target of result.value.targets) {
     if (!target.openPorts.length) continue
-    rows.push([target.dealerName, target.customerName, target.deviceName, target.ip, target.openPorts.join(';')])
+    rows.push([target.dealerName, target.customerName, target.deviceName, target.ip, target.isDomestic ? 'Yurt İçi' : 'Yurt Dışı', target.openPorts.join(';')])
   }
   const csv = rows.map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(',')).join('\r\n')
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
@@ -242,17 +289,20 @@ function exportCSV() {
           </select>
         </label>
         <label class="field">
-          <span>Grup Büyüklüğü (tur başına port)</span>
-          <input v-model.number="batchSize" type="number" min="1" max="5000" :disabled="running" />
+          <span>Hedef Başına Hız (port/saniye)</span>
+          <input v-model.number="targetRateLimit" type="number" min="0.1" max="200" step="0.5" :disabled="running" />
         </label>
       </div>
+      <p class="mail-receiver-status-note">
+        Her hedef IP kendi hızında, birbirinden bağımsız ve aynı anda taranır — düşük bir hız (ör. 2-5) her hedefin görünürdeki tarama izini düşük tutar, hedef sayısı arttıkça toplam hız da artar. Tahmini süre: <strong>{{ estimatedDuration }}</strong> ({{ estimatedPortCount }} port/hedef).
+      </p>
       <label v-if="portMode === 'custom'" class="field">
         <span>Portlar</span>
         <input v-model="customPorts" autocomplete="off" placeholder="22,80,443,1000-2000" :disabled="running" />
         <span class="receiver-address-meta">Virgülle ayrılmış port listesi ve/veya aralık ("başlangıç-bitiş") — ikisi birlikte de yazılabilir.</span>
       </label>
       <p v-if="portMode === 'full'" class="mail-receiver-status-note">
-        Tüm portlar seçildi — hedeflerin çoğu filtreli/kapalıysa bu onlarca dakikadan saatlere kadar sürebilir. Grup büyüklüğünü artırmak hızlandırır, azaltmak hedeflere daha seyrek/dengeli yük bindirir.
+        Tüm portlar seçildi — güvenli (düşük) bir hızla bu gerçekten saatler sürer, bu port taraması tespit sistemlerinden kaçınmanın doğal bedelidir. Hızlı ama daha görünür bir tarama istiyorsan hızı artırabilirsin.
       </p>
 
       <div class="field-row">
@@ -298,6 +348,38 @@ function exportCSV() {
           <textarea v-model="sshPrivateKey" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" :disabled="running"></textarea>
         </label>
       </template>
+
+      <section class="audit-advanced">
+        <button type="button" class="text-button" @click="showAdvanced = !showAdvanced">
+          <ChevronUp v-if="showAdvanced" :size="14" />
+          <ChevronDown v-else :size="14" />
+          <span>Gelişmiş Ayarlar</span>
+        </button>
+        <div v-if="showAdvanced" class="field-row">
+          <label class="field">
+            <span>Port Yanıt Bekleme Süresi — Yurt İçi (ms)</span>
+            <input v-model.number="dialTimeoutDomesticMs" type="number" min="100" max="5000" step="50" placeholder="300 (varsayılan)" :disabled="running" />
+            <span class="receiver-address-meta">Hedefin Türkiye IP'si olup olmadığı otomatik tespit edilir. Yurt içi hedeflerde RTT düşük olduğundan kısa bir süre yeterlidir — daha düşük burst/daha hızlı tarama sağlar.</span>
+          </label>
+          <label class="field">
+            <span>Port Yanıt Bekleme Süresi — Yurt Dışı (ms)</span>
+            <input v-model.number="dialTimeoutInternationalMs" type="number" min="100" max="5000" step="50" placeholder="800 (varsayılan)" :disabled="running" />
+            <span class="receiver-address-meta">Yurt dışı hedeflerde RTT daha yüksek olabileceğinden daha uzun bir süre gerekir — çok kısaltırsan gerçekten açık portlar yanlışlıkla "kapalı" görünebilir.</span>
+          </label>
+        </div>
+        <div v-if="showAdvanced" class="field-row">
+          <label class="field">
+            <span>Toplam Eşzamanlı İstek (tüm hedefler)</span>
+            <input v-model.number="maxConcurrentDials" type="number" min="10" max="2000" step="10" placeholder="boş = otomatik (hedef sayısı × hıza göre)" :disabled="running" />
+            <span class="receiver-address-meta">Boş bırakılırsa, zaten ayarladığın hız/hedef sayısına göre otomatik hesaplanır — ekstra bir yavaşlatma eklemez. Sadece kendi bilgisayarını/SSH sunucunu korumak için elle daha düşük bir tavan koymak istersen bu alanı doldur.</span>
+          </label>
+          <label class="field">
+            <span>Filtreli Portlar İçin Tekrar Deneme</span>
+            <input v-model.number="portRetries" type="number" min="0" max="5" step="1" placeholder="0 (varsayılan)" :disabled="running" />
+            <span class="receiver-address-meta">Sadece yanıtsız/belirsiz (filtreli) portlar tekrar denenir — kesin açık/kapalı sonuçlar etkilenmez. Artırmak güvenilirliği artırır ama filtreli portlarda süreyi de uzatır.</span>
+          </label>
+        </div>
+      </section>
 
       <button v-if="!running" class="primary-button" type="submit" :disabled="!hasAnyIP">
         <ScanSearch :size="16" />
@@ -350,12 +432,13 @@ function exportCSV() {
           </div>
           <table v-if="expandedGroups.has(dealer.dealerName + '|' + customer.customerName)" class="audit-report-table">
             <thead>
-              <tr><th>Cihaz</th><th>IP</th><th>Açık Portlar</th></tr>
+              <tr><th>Cihaz</th><th>IP</th><th>Konum</th><th>Açık Portlar</th></tr>
             </thead>
             <tbody>
               <tr v-for="target in customer.targets" :key="target.ip">
                 <td>{{ target.deviceName }}</td>
                 <td class="dns-mono">{{ target.ip }}</td>
+                <td>{{ target.isDomestic ? 'Yurt İçi' : 'Yurt Dışı' }}</td>
                 <td class="dns-mono">{{ target.openPorts.join(', ') }}</td>
               </tr>
             </tbody>
