@@ -215,6 +215,13 @@ type BulkAuditEvent struct {
 	Result     *BulkPortAuditResult `json:"result,omitempty"`
 	Code       string               `json:"code,omitempty"`
 	Message    string               `json:"message,omitempty"`
+	// Source is only set on "progress" events in "hybrid" origin runs —
+	// "local" or "remote", identifying which half of the split that
+	// particular progress reading belongs to (the two run at different
+	// per-target-average rates, so they're reported separately rather
+	// than combined into one misleading number). Empty in every other
+	// (non-hybrid) scenario.
+	Source string `json:"source,omitempty"`
 }
 
 // BulkPortAuditService holds pending jobs (created via CreateJob, consumed
@@ -291,10 +298,10 @@ func (s *BulkPortAuditService) CreateJob(ctx context.Context, req BulkPortAuditR
 	}
 	portsTotal = len(ports)
 
-	if req.Origin != "local" && req.Origin != "ssh" {
-		return "", 0, 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\" or \"ssh\"")}
+	if req.Origin != "local" && req.Origin != "ssh" && req.Origin != "hybrid" {
+		return "", 0, 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\", \"ssh\", or \"hybrid\"")}
 	}
-	if req.Origin == "ssh" {
+	if req.Origin == "ssh" || req.Origin == "hybrid" {
 		if err := s.resolveSSHProfile(ctx, &req); err != nil {
 			return "", 0, 0, err
 		}
@@ -477,12 +484,16 @@ func (s *BulkPortAuditService) RunJob(ctx context.Context, jobID string, events 
 
 	events <- BulkAuditEvent{Type: "started", PortsTotal: len(ports)}
 
-	if req.Origin == "ssh" {
+	switch req.Origin {
+	case "ssh":
 		return s.runRemoteSSHAudit(ctx, req, targets, ports, events)
+	case "hybrid":
+		return s.runHybridAudit(ctx, req, targets, ports, events)
+	default: // "local"
+		domesticTimeout := time.Duration(req.DialTimeoutDomesticMs) * time.Millisecond
+		intlTimeout := time.Duration(req.DialTimeoutInternationalMs) * time.Millisecond
+		return s.runLocalAudit(ctx, targets, ports, req.TargetRateLimit, domesticTimeout, intlTimeout, req.MaxConcurrentDials, req.PortRetries, events)
 	}
-	domesticTimeout := time.Duration(req.DialTimeoutDomesticMs) * time.Millisecond
-	intlTimeout := time.Duration(req.DialTimeoutInternationalMs) * time.Millisecond
-	return s.runLocalAudit(ctx, targets, ports, req.TargetRateLimit, domesticTimeout, intlTimeout, req.MaxConcurrentDials, req.PortRetries, events)
 }
 
 // runLocalAudit runs one goroutine per target, each moving through its own
@@ -516,7 +527,26 @@ func (s *BulkPortAuditService) RunJob(ctx context.Context, jobID string, events 
 // but genuinely open ports. Once a target has fired every one of its
 // ports, it simply waits (no separate deadline) for its own probes to
 // finish before contributing to the final result.
+//
+// runLocalAudit is a thin wrapper around runLocalAuditCore that owns this
+// run's "done"/"stopped" lifecycle events — used as-is for a plain
+// "local" origin job. runHybridAudit calls the core directly instead,
+// since in a hybrid run neither half gets to unilaterally decide the
+// whole job is done.
 func (s *BulkPortAuditService) runLocalAudit(ctx context.Context, targets []auditTarget, ports []int, portsPerSecond float64, domesticTimeout time.Duration, intlTimeout time.Duration, maxConcurrentDials int, portRetries int, events chan<- BulkAuditEvent) error {
+	openPorts, err := s.runLocalAuditCore(ctx, targets, ports, portsPerSecond, domesticTimeout, intlTimeout, maxConcurrentDials, portRetries, events)
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		events <- BulkAuditEvent{Type: "stopped"}
+		return nil
+	}
+	events <- BulkAuditEvent{Type: "done", Result: buildAuditResult(targets, openPorts, len(ports))}
+	return nil
+}
+
+func (s *BulkPortAuditService) runLocalAuditCore(ctx context.Context, targets []auditTarget, ports []int, portsPerSecond float64, domesticTimeout time.Duration, intlTimeout time.Duration, maxConcurrentDials int, portRetries int, events chan<- BulkAuditEvent) (map[string][]int, error) {
 	if portsPerSecond <= 0 {
 		portsPerSecond = defaultTargetPortsPerSecond
 	}
@@ -641,12 +671,102 @@ func (s *BulkPortAuditService) runLocalAudit(ctx context.Context, targets []audi
 	wg.Wait()
 	close(progressDone)
 
-	if ctx.Err() != nil {
+	return openPorts, nil
+}
+
+// runHybridAudit splits targets by their auto-detected isDomestic flag and
+// runs both halves at once — domestic targets through this machine's own
+// dialer (runLocalAuditCore), international ones through the configured
+// SSH server (runRemoteSSHAuditCore) — exactly why both engines exist in
+// the first place: keep domestic traffic on the local network and route
+// international traffic through a server that isn't the company's own IP.
+// Neither half owns the job's "done"/"stopped" lifecycle (that would race
+// against the other); this function does, once both have finished.
+//
+// The two halves' "progress" events are forwarded separately (tagged via
+// BulkAuditEvent.Source) rather than combined into one number — each is
+// already an average-per-target figure over a different target count, so
+// adding them together would misrepresent both.
+func (s *BulkPortAuditService) runHybridAudit(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) error {
+	var domesticTargets, internationalTargets []auditTarget
+	for _, t := range targets {
+		if t.isDomestic {
+			domesticTargets = append(domesticTargets, t)
+		} else {
+			internationalTargets = append(internationalTargets, t)
+		}
+	}
+
+	var wg sync.WaitGroup
+	var localOpenPorts, remoteOpenPorts map[string][]int
+	var localErr, remoteErr error
+	remoteStopped := false
+
+	if len(domesticTargets) > 0 {
+		localEvents := make(chan BulkAuditEvent, 64)
+		domesticTimeout := time.Duration(req.DialTimeoutDomesticMs) * time.Millisecond
+		intlTimeout := time.Duration(req.DialTimeoutInternationalMs) * time.Millisecond
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(localEvents)
+			localOpenPorts, localErr = s.runLocalAuditCore(ctx, domesticTargets, ports, req.TargetRateLimit, domesticTimeout, intlTimeout, req.MaxConcurrentDials, req.PortRetries, localEvents)
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ev := range localEvents {
+				if ev.Type == "progress" {
+					ev.Source = "local"
+				}
+				events <- ev
+			}
+		}()
+	}
+
+	if len(internationalTargets) > 0 {
+		remoteEvents := make(chan BulkAuditEvent, 64)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(remoteEvents)
+			remoteOpenPorts, remoteStopped, remoteErr = s.runRemoteSSHAuditCore(ctx, req, internationalTargets, ports, remoteEvents)
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ev := range remoteEvents {
+				if ev.Type == "progress" {
+					ev.Source = "remote"
+				}
+				events <- ev
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	if localErr != nil {
+		return localErr
+	}
+	if remoteErr != nil {
+		return remoteErr
+	}
+
+	if ctx.Err() != nil || remoteStopped {
 		events <- BulkAuditEvent{Type: "stopped"}
 		return nil
 	}
 
-	events <- BulkAuditEvent{Type: "done", Result: buildAuditResult(targets, openPorts, len(ports))}
+	merged := make(map[string][]int, len(localOpenPorts)+len(remoteOpenPorts))
+	for ip, p := range localOpenPorts {
+		merged[ip] = p
+	}
+	for ip, p := range remoteOpenPorts {
+		merged[ip] = p
+	}
+
+	events <- BulkAuditEvent{Type: "done", Result: buildAuditResult(targets, merged, len(ports))}
 	return nil
 }
 

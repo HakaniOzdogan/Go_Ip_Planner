@@ -68,6 +68,7 @@ const dialTimeoutInternationalMs = ref<number | null>(null)
 const maxConcurrentDials = ref<number | null>(null)
 const portRetries = ref<number | null>(null)
 const origin = ref<ScanOrigin>('local')
+const needsSSHFields = computed(() => origin.value === 'ssh' || origin.value === 'hybrid')
 const sshHost = ref('')
 const sshPort = ref(22)
 const sshUsername = ref('')
@@ -162,6 +163,13 @@ const running = ref(false)
 const error = ref('')
 const portsDone = ref(0)
 const portsTotal = ref(0)
+// Karma modda yerel/uzak sunucu ilerlemesi ayrı raporlanır — ikisi farklı
+// hedef sayıları üzerinden "hedef başına ortalama" hesaplandığından tek
+// bir sayıya toplamak yanıltıcı olur (bkz. backend'deki runHybridAudit).
+const localPortsDone = ref(0)
+const localPortsTotal = ref(0)
+const remotePortsDone = ref(0)
+const remotePortsTotal = ref(0)
 const liveFound = ref<{ ip: string; port: number; deviceName: string }[]>([])
 const result = ref<BulkPortAuditResult | null>(null)
 const expandedGroups = ref<Set<string>>(new Set())
@@ -192,13 +200,13 @@ function buildRequest() {
     maxConcurrentDials: maxConcurrentDials.value || undefined,
     portRetries: portRetries.value ?? undefined,
     origin: origin.value,
-    sshProfileId: origin.value === 'ssh' && selectedProfileId.value ? selectedProfileId.value : undefined,
-    sshHost: origin.value === 'ssh' && !selectedProfileId.value ? sshHost.value.trim() : undefined,
-    sshPort: origin.value === 'ssh' && !selectedProfileId.value ? sshPort.value : undefined,
-    sshUsername: origin.value === 'ssh' && !selectedProfileId.value ? sshUsername.value.trim() : undefined,
-    sshAuthMode: origin.value === 'ssh' && !selectedProfileId.value ? sshAuthMode.value : undefined,
-    sshPassword: origin.value === 'ssh' && !selectedProfileId.value && sshAuthMode.value === 'password' ? sshPassword.value : undefined,
-    sshPrivateKey: origin.value === 'ssh' && !selectedProfileId.value && sshAuthMode.value === 'key' ? sshPrivateKey.value : undefined,
+    sshProfileId: needsSSHFields.value && selectedProfileId.value ? selectedProfileId.value : undefined,
+    sshHost: needsSSHFields.value && !selectedProfileId.value ? sshHost.value.trim() : undefined,
+    sshPort: needsSSHFields.value && !selectedProfileId.value ? sshPort.value : undefined,
+    sshUsername: needsSSHFields.value && !selectedProfileId.value ? sshUsername.value.trim() : undefined,
+    sshAuthMode: needsSSHFields.value && !selectedProfileId.value ? sshAuthMode.value : undefined,
+    sshPassword: needsSSHFields.value && !selectedProfileId.value && sshAuthMode.value === 'password' ? sshPassword.value : undefined,
+    sshPrivateKey: needsSSHFields.value && !selectedProfileId.value && sshAuthMode.value === 'key' ? sshPrivateKey.value : undefined,
   }
 }
 
@@ -206,7 +214,12 @@ const calibrating = ref(false)
 const calibrationProgressText = ref('')
 const calibrationSummary = ref<CalibrationSummary | null>(null)
 const calibrationError = ref('')
+const calibrationSteps = ref<{ ip: string; phase: 'rtt' | 'ramp' | 'refine'; step: number; rate: number; degraded: boolean }[]>([])
 let stopCalibration: (() => void) | null = null
+
+function phaseLabel(phase: 'rtt' | 'ramp' | 'refine'): string {
+  return phase === 'rtt' ? 'RTT ölçümü' : phase === 'ramp' ? 'hız rampası' : 'ince arama'
+}
 
 async function runCalibration() {
   const cleanDevices = buildCleanDevices()
@@ -215,14 +228,19 @@ async function runCalibration() {
   calibrating.value = true
   calibrationError.value = ''
   calibrationSummary.value = null
+  calibrationSteps.value = []
   calibrationProgressText.value = 'Başlatılıyor...'
 
   try {
     const { jobId } = await createCalibrationJob(cleanDevices)
     stopCalibration = streamCalibrationJob(jobId, {
-      onTargetProgress: (targetIndex, targetCount, ip, phase, step) => {
-        const phaseLabel = phase === 'rtt' ? 'RTT ölçümü' : 'hız rampası'
-        calibrationProgressText.value = `Hedef ${targetIndex + 1}/${targetCount} (${ip}) — ${phaseLabel}, adım ${step}`
+      onTargetProgress: (targetIndex, targetCount, ip, phase, step, rate, degraded) => {
+        calibrationProgressText.value = `Hedef ${targetIndex + 1}/${targetCount} (${ip}) — ${phaseLabel(phase)}, adım ${step}`
+        // Sadece hız rampası/ince arama adımları burada anlamlı — RTT
+        // fazının test ettiği bir "hız" yok, o yüzden listeye eklenmiyor.
+        if (phase === 'ramp' || phase === 'refine') {
+          calibrationSteps.value.push({ ip, phase, step, rate, degraded })
+        }
       },
       onDone: (summary) => {
         calibrationSummary.value = summary
@@ -358,6 +376,10 @@ async function start() {
   error.value = ''
   portsDone.value = 0
   portsTotal.value = 0
+  localPortsDone.value = 0
+  localPortsTotal.value = 0
+  remotePortsDone.value = 0
+  remotePortsTotal.value = 0
   liveFound.value = []
   result.value = null
   running.value = true
@@ -368,9 +390,17 @@ async function start() {
       onStarted: (total) => {
         if (total) portsTotal.value = total
       },
-      onProgress: (done, total) => {
-        portsDone.value = done
-        portsTotal.value = total
+      onProgress: (done, total, source) => {
+        if (source === 'local') {
+          localPortsDone.value = done
+          localPortsTotal.value = total
+        } else if (source === 'remote') {
+          remotePortsDone.value = done
+          remotePortsTotal.value = total
+        } else {
+          portsDone.value = done
+          portsTotal.value = total
+        }
       },
       onPortOpen: (ip, port, deviceName) => {
         liveFound.value.unshift({ ip, port, deviceName })
@@ -519,6 +549,16 @@ function exportCSV() {
       <p v-if="calibrationProgressText" class="mail-receiver-status-note">{{ calibrationProgressText }}</p>
       <p v-if="calibrationError" class="inline-error">{{ calibrationError }}</p>
 
+      <section v-if="calibrationSteps.length" class="audit-calibration-steps">
+        <h4 class="whois-section-title">Hız Rampası — Canlı</h4>
+        <ul class="receiver-conversation">
+          <li v-for="(s, i) in calibrationSteps.slice(-30).reverse()" :key="i" class="receiver-bubble">
+            <strong>{{ s.ip }}</strong> — {{ phaseLabel(s.phase) }}, adım {{ s.step }}: {{ s.rate.toFixed(1) }} port/sn
+            <span :class="s.degraded ? 'inline-error' : ''">{{ s.degraded ? ' → bozuldu' : ' → iyi' }}</span>
+          </li>
+        </ul>
+      </section>
+
       <div v-if="calibrationSummary" class="audit-calibration-result">
         <table class="audit-report-table">
           <thead>
@@ -575,11 +615,15 @@ function exportCSV() {
           <select v-model="origin" :disabled="running">
             <option value="local">Yerel (bu bilgisayardan)</option>
             <option value="ssh">Uzak Sunucu (SSH)</option>
+            <option value="hybrid">Karma (Yurt İçi Yerel + Yurt Dışı Uzak Sunucu)</option>
           </select>
         </label>
       </div>
+      <p v-if="origin === 'hybrid'" class="mail-receiver-status-note">
+        Yurt içi (Türkiye) olarak tespit edilen hedefler bu bilgisayardan, yurt dışı hedefler ise aşağıdaki SSH sunucusundan — ikisi aynı anda, birbirinden bağımsız hızlarında taranır.
+      </p>
 
-      <template v-if="origin === 'ssh'">
+      <template v-if="origin === 'ssh' || origin === 'hybrid'">
         <div class="field-row">
           <label class="field">
             <span>Kayıtlı Bağlantılar</span>
@@ -696,7 +740,26 @@ function exportCSV() {
 
     <p v-if="error" class="inline-error">{{ error }}</p>
 
-    <div v-if="running || portsTotal" class="ids-stats-row">
+    <div v-if="origin === 'hybrid' && (running || localPortsTotal || remotePortsTotal)" class="ids-stats-row">
+      <div class="stat-tile">
+        <div class="stat-num">{{ localPortsDone }} / {{ localPortsTotal }}</div>
+        <div class="stat-label">Yerel (Yurt İçi)</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num">{{ remotePortsDone }} / {{ remotePortsTotal }}</div>
+        <div class="stat-label">Uzak Sunucu (Yurt Dışı)</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num">{{ liveFound.length }}</div>
+        <div class="stat-label">Bulunan Açık Port</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num">{{ formatSeconds(elapsedSeconds) }}</div>
+        <div class="stat-label">Geçen Süre</div>
+      </div>
+    </div>
+
+    <div v-else-if="running || portsTotal" class="ids-stats-row">
       <div class="stat-tile">
         <div class="stat-num">{{ portsDone }} / {{ portsTotal }}</div>
         <div class="stat-label">Taranan Port</div>

@@ -35,8 +35,8 @@ const notes = [
     detail: 'Kapalı/filtreli port sonuçları bellekte tutulmaz, sadece "open" bulunanlar rapora ve canlı akışa yansır — binlerce hedefte bile rapor okunabilir kalır.',
   },
   {
-    term: 'Yerel vs Uzak Sunucu (SSH)',
-    detail: 'Yerel modda tarama bu bilgisayardan çıkar. Uzak Sunucu modunda, girdiğin SSH bilgileriyle bağlanılan sunucuda elle yazılmış sade bir bash script çalışır (bash\'in kendi /dev/tcp özelliğiyle, nmap/nc gerekmez) — trafik o sunucudan çıkar, rapor/deneyim birebir aynıdır.',
+    term: 'Yerel vs Uzak Sunucu (SSH) vs Karma',
+    detail: 'Yerel modda tarama bu bilgisayardan çıkar. Uzak Sunucu modunda, girdiğin SSH bilgileriyle bağlanılan sunucuda elle yazılmış sade bir bash script çalışır (bash\'in kendi /dev/tcp özelliğiyle, nmap/nc gerekmez) — trafik o sunucudan çıkar, rapor/deneyim birebir aynıdır. Karma modda ise ikisi aynı anda: yurt içi (Türkiye) olarak otomatik tespit edilen hedefler bu bilgisayardan, yurt dışı hedefler SSH sunucusundan taranır — böylece yurt dışına giden trafik şirketin kendi IP itibarını taşımaz, yurt içi trafik de gereksiz yere dışarı çıkmaz. İki taraf birbirinden bağımsız hızda ilerler ve ayrı ilerleme çubuklarıyla gösterilir; bitince tek bir birleşik raporda toplanır.',
   },
   {
     term: 'Kayıtlı Bağlantılar ve "Bağlantıyı Kur"',

@@ -33,6 +33,12 @@ const (
 	calibrationTimeoutMargin            = 1.5
 	calibrationRateBackoff              = 0.8
 
+	// calibrationRefinementMinGap is where the binary-search refinement
+	// (phase 2b) between a known-good and known-degraded rate stops —
+	// once the gap between them is this small, narrowing further
+	// wouldn't meaningfully change the recommendation.
+	calibrationRefinementMinGap = 2.0
+
 	// calibrationStepBudget bounds one ramp step's wall-clock time — the
 	// step's dial loop is sequential/blocking (unlike the main scan's
 	// async model), so against a heavily-filtered target every dial can
@@ -41,6 +47,14 @@ const (
 	// minutes instead of the "a few tens of seconds" this feature
 	// promises; the step just ends early with fewer samples instead.
 	calibrationStepBudget = 3 * time.Second
+
+	// calibrationPerTargetDeadline is the hard ceiling on one target's
+	// whole calibration (RTT probing + coarse ramp + refinement
+	// combined). Each phase already bounds itself individually, but
+	// against a heavily-firewalled real target those bounds can still add
+	// up to well more than a "few tens of seconds" — this guarantees the
+	// run always finishes with whatever it managed to measure.
+	calibrationPerTargetDeadline = 60 * time.Second
 )
 
 type CalibrationTargetResult struct {
@@ -68,8 +82,15 @@ type CalibrationEvent struct {
 	TargetIndex int                      `json:"targetIndex,omitempty"`
 	TargetCount int                      `json:"targetCount,omitempty"`
 	IP          string                   `json:"ip,omitempty"`
-	Phase       string                   `json:"phase,omitempty"` // "rtt" | "ramp"
+	Phase       string                   `json:"phase,omitempty"` // "rtt" | "ramp" | "refine"
 	Step        int                      `json:"step,omitempty"`
+	// Rate/Degraded are only meaningful for "ramp"/"refine" steps (the
+	// rate/sec that step just tested, and whether it came back looking
+	// degraded) — left at their zero value for "rtt" steps. Not
+	// omitempty: a "false" (passed) result is a real, reportable value,
+	// not an absence of one.
+	Rate        float64                  `json:"rate"`
+	Degraded    bool                     `json:"degraded"`
 	Result      *CalibrationTargetResult `json:"result,omitempty"`
 	Summary     *CalibrationSummary      `json:"summary,omitempty"`
 	Code        string                   `json:"code,omitempty"`
@@ -131,8 +152,18 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 		wg.Add(1)
 		go func(i int, target auditTarget) {
 			defer wg.Done()
-			result := calibrateTarget(ctx, target, func(phase string, step int) {
-				events <- CalibrationEvent{Type: "target_progress", TargetIndex: i, TargetCount: len(targets), IP: target.ip, Phase: phase, Step: step}
+			// A hard ceiling per target — RTT probing + the coarse ramp +
+			// the refinement pass are all bounded individually, but a
+			// heavily-firewalled real target (almost every probe hits the
+			// full timeout) can still stack those bounds up to a lot more
+			// than the "a few tens of seconds" this feature promises.
+			// This guarantees calibration always finishes with whatever
+			// it has, rather than one slow/unresponsive target holding up
+			// (or effectively hanging) the whole run.
+			targetCtx, cancel := context.WithTimeout(ctx, calibrationPerTargetDeadline)
+			defer cancel()
+			result := calibrateTarget(targetCtx, target, func(phase string, step int, rate float64, degraded bool) {
+				events <- CalibrationEvent{Type: "target_progress", TargetIndex: i, TargetCount: len(targets), IP: target.ip, Phase: phase, Step: step, Rate: rate, Degraded: degraded}
 			})
 			results[i] = result
 			events <- CalibrationEvent{Type: "target_result", TargetIndex: i, TargetCount: len(targets), IP: target.ip, Result: &result}
@@ -167,7 +198,7 @@ func calibrationSamplePorts() []int {
 // this file against one target and returns what it learned. progress is
 // called as each phase/step advances, for the caller to turn into SSE
 // events.
-func calibrateTarget(ctx context.Context, target auditTarget, progress func(phase string, step int)) CalibrationTargetResult {
+func calibrateTarget(ctx context.Context, target auditTarget, progress func(phase string, step int, rate float64, degraded bool)) CalibrationTargetResult {
 	result := CalibrationTargetResult{IP: target.ip, DeviceName: target.deviceName, IsDomestic: target.isDomestic}
 
 	samplePorts := calibrationSamplePorts()
@@ -190,7 +221,7 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 		if ctx.Err() != nil {
 			break
 		}
-		progress("rtt", i+1)
+		progress("rtt", i+1, 0, false)
 		port := nextPort()
 		start := time.Now()
 		status := dialPort(ctx, calibrationRTTProbeTimeout, target.ip, port)
@@ -245,32 +276,19 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 		baselineAvgMs = float64(sum.Milliseconds()) / float64(len(definitiveTimes))
 	}
 
-	// Phase 2: rate ramp. Each step holds a fixed rate for a short burst;
-	// two independent signals can call it degraded: the filtered-result
-	// ratio jumping well above the phase-1 baseline, or — usually the
-	// first thing to move under real load — the average response time of
-	// DEFINITIVE (non-filtered) replies growing well past the phase-1
-	// baseline latency. Either one stops the ramp; the last step that
-	// looked normal, backed off by calibrationRateBackoff, becomes the
-	// recommendation. The loop keeps going until it either hits real
-	// degradation or actually reaches maxTargetPortsPerSecond — it
-	// doesn't just run out of steps short of the true ceiling.
+	// Phase 2: rate ramp. testRampRate holds a fixed rate for a short
+	// burst and reports whether it looked degraded — by either of two
+	// independent signals: the filtered-result ratio jumping well above
+	// the phase-1 baseline, or — usually the first thing to move under
+	// real load — the average response time of DEFINITIVE (non-filtered)
+	// replies growing well past the phase-1 baseline latency. Both the
+	// coarse doubling pass and the finer refinement pass below share this
+	// same test.
 	dialTimeout := time.Duration(result.RecommendedDialTimeoutMs) * time.Millisecond
-	rate := calibrationRampStartRate
-	lastGoodRate := rate
-	for step := 0; step < calibrationRampMaxSteps; step++ {
-		if ctx.Err() != nil {
-			break
-		}
-		if rate > maxTargetPortsPerSecond {
-			rate = maxTargetPortsPerSecond
-		}
-		progress("ramp", step+1)
+	testRampRate := func(rate float64) (degraded bool, attempted int) {
 		interval := time.Duration(float64(time.Second) / rate)
-
 		stepStart := time.Now()
 		filteredCount := 0
-		attempted := 0
 		var stepDefiniteSum time.Duration
 		stepDefiniteCount := 0
 		for i := 0; i < calibrationStepPortCount; i++ {
@@ -299,7 +317,7 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 			}
 		}
 		if attempted == 0 {
-			break
+			return false, 0
 		}
 
 		stepFilteredRatio := float64(filteredCount) / float64(attempted)
@@ -311,14 +329,62 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 			latencyDegraded = stepAvgMs > baselineAvgMs*calibrationLatencyDegradationFactor
 		}
 
-		if filteredDegraded || latencyDegraded {
-			break // degradation at this rate — lastGoodRate (previous step) stands
+		return filteredDegraded || latencyDegraded, attempted
+	}
+
+	// Phase 2a: coarse doubling — the loop keeps going until it either
+	// hits real degradation (recording badRate) or actually reaches
+	// maxTargetPortsPerSecond, it doesn't just run out of steps short of
+	// the true ceiling.
+	rate := calibrationRampStartRate
+	lastGoodRate := rate
+	badRate := 0.0
+	for step := 0; step < calibrationRampMaxSteps; step++ {
+		if ctx.Err() != nil {
+			break
+		}
+		if rate > maxTargetPortsPerSecond {
+			rate = maxTargetPortsPerSecond
+		}
+		degraded, attempted := testRampRate(rate)
+		if attempted == 0 {
+			break
+		}
+		progress("ramp", step+1, rate, degraded)
+		if degraded {
+			badRate = rate
+			break
 		}
 		lastGoodRate = rate
 		if rate >= maxTargetPortsPerSecond {
 			break
 		}
 		rate *= 2
+	}
+
+	// Phase 2b: refine — once a "good" (lastGoodRate) and a "bad"
+	// (badRate) point are known, narrow the gap between them with a
+	// binary search instead of leaving the coarse ~2x gap the doubling
+	// pass found it at. Stops once the gap is small enough that it
+	// couldn't meaningfully add even 2 more ports/sec.
+	if badRate > 0 {
+		low, high := lastGoodRate, badRate
+		refineStep := 0
+		for high-low > calibrationRefinementMinGap {
+			refineStep++
+			mid := (low + high) / 2
+			degraded, attempted := testRampRate(mid)
+			if attempted == 0 {
+				break
+			}
+			progress("refine", refineStep, mid, degraded)
+			if degraded {
+				high = mid
+			} else {
+				low = mid
+				lastGoodRate = mid
+			}
+		}
 	}
 
 	result.RecommendedRatePerSecond = lastGoodRate * calibrationRateBackoff

@@ -6,7 +6,7 @@ export type AuditDevice = {
 }
 
 export type PortMode = 'common' | 'full' | 'custom'
-export type ScanOrigin = 'local' | 'ssh'
+export type ScanOrigin = 'local' | 'ssh' | 'hybrid'
 export type SSHAuthMode = 'password' | 'key'
 
 export type BulkPortAuditRequest = {
@@ -76,7 +76,7 @@ export type BulkPortAuditResult = {
 
 export type BulkAuditEvent =
   | { type: 'started'; portsTotal?: number }
-  | { type: 'progress'; portsDone: number; portsTotal: number }
+  | { type: 'progress'; portsDone: number; portsTotal: number; source?: 'local' | 'remote' }
   | { type: 'port_open'; ip: string; port: number; deviceName: string }
   | { type: 'done'; result: BulkPortAuditResult }
   | { type: 'stopped'; message?: string }
@@ -101,7 +101,16 @@ export type CalibrationSummary = {
 
 export type CalibrationEvent =
   | { type: 'started'; targetCount: number }
-  | { type: 'target_progress'; targetIndex: number; targetCount: number; ip: string; phase: 'rtt' | 'ramp'; step: number }
+  | {
+      type: 'target_progress'
+      targetIndex: number
+      targetCount: number
+      ip: string
+      phase: 'rtt' | 'ramp' | 'refine'
+      step: number
+      rate: number
+      degraded: boolean
+    }
   | { type: 'target_result'; targetIndex: number; targetCount: number; ip: string; result: CalibrationTargetResult }
   | { type: 'done'; summary: CalibrationSummary }
   | { type: 'stopped' }

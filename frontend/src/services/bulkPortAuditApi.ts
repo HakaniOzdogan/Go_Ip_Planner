@@ -74,7 +74,15 @@ export async function createCalibrationJob(devices: AuditDevice[]): Promise<{ jo
 
 export type CalibrationStreamHandlers = {
   onStarted?: (targetCount: number) => void
-  onTargetProgress?: (targetIndex: number, targetCount: number, ip: string, phase: 'rtt' | 'ramp', step: number) => void
+  onTargetProgress?: (
+    targetIndex: number,
+    targetCount: number,
+    ip: string,
+    phase: 'rtt' | 'ramp' | 'refine',
+    step: number,
+    rate: number,
+    degraded: boolean,
+  ) => void
   onTargetResult?: (targetIndex: number, ip: string, result: import('../types/bulkPortAudit').CalibrationTargetResult) => void
   onDone?: (summary: import('../types/bulkPortAudit').CalibrationSummary) => void
   onStopped?: () => void
@@ -89,7 +97,7 @@ export function streamCalibrationJob(jobId: string, handlers: CalibrationStreamH
     if (event.type === 'started') {
       handlers.onStarted?.(event.targetCount)
     } else if (event.type === 'target_progress') {
-      handlers.onTargetProgress?.(event.targetIndex, event.targetCount, event.ip, event.phase, event.step)
+      handlers.onTargetProgress?.(event.targetIndex, event.targetCount, event.ip, event.phase, event.step, event.rate, event.degraded)
     } else if (event.type === 'target_result') {
       handlers.onTargetResult?.(event.targetIndex, event.ip, event.result)
     } else if (event.type === 'done') {
@@ -114,7 +122,7 @@ export function streamCalibrationJob(jobId: string, handlers: CalibrationStreamH
 
 export type AuditStreamHandlers = {
   onStarted?: (portsTotal?: number) => void
-  onProgress?: (portsDone: number, portsTotal: number) => void
+  onProgress?: (portsDone: number, portsTotal: number, source?: 'local' | 'remote') => void
   onPortOpen?: (ip: string, port: number, deviceName: string) => void
   onDone?: (result: import('../types/bulkPortAudit').BulkPortAuditResult) => void
   onStopped?: (message?: string) => void
@@ -133,7 +141,7 @@ export function streamAuditJob(jobId: string, handlers: AuditStreamHandlers): ()
     if (event.type === 'started') {
       handlers.onStarted?.(event.portsTotal)
     } else if (event.type === 'progress') {
-      handlers.onProgress?.(event.portsDone, event.portsTotal)
+      handlers.onProgress?.(event.portsDone, event.portsTotal, event.source)
     } else if (event.type === 'port_open') {
       handlers.onPortOpen?.(event.ip, event.port, event.deviceName)
     } else if (event.type === 'done') {

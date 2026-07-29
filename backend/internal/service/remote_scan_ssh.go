@@ -45,29 +45,47 @@ type remoteScriptLine struct {
 // runs and translated into the same BulkAuditEvent shape, so the frontend
 // can't tell (and doesn't need to know) which origin actually produced them.
 func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) error {
-	client, err := dialSSHClient(req)
+	openPorts, stopped, err := s.runRemoteSSHAuditCore(ctx, req, targets, ports, events)
 	if err != nil {
 		return err
+	}
+	if stopped {
+		events <- BulkAuditEvent{Type: "stopped"}
+		return nil
+	}
+	events <- BulkAuditEvent{Type: "done", Result: buildAuditResult(targets, openPorts, len(ports))}
+	return nil
+}
+
+// runRemoteSSHAuditCore does the actual SSH connect/run/parse work without
+// owning the "done"/"stopped" lifecycle events — runRemoteSSHAudit (a plain
+// "ssh" origin job) wraps this and emits those; runHybridAudit calls this
+// directly instead, since in a hybrid run neither half unilaterally decides
+// the whole job is done.
+func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) (openPorts map[string][]int, stopped bool, err error) {
+	client, err := dialSSHClient(req)
+	if err != nil {
+		return nil, false, err
 	}
 	defer client.Close()
 
 	session, err := client.NewSession()
 	if err != nil {
-		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
 	defer session.Close()
 
 	stdin, err := session.StdinPipe()
 	if err != nil {
-		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
 	stdout, err := session.StdoutPipe()
 	if err != nil {
-		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
 
 	if err := session.Start("bash"); err != nil {
-		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
 
 	rate := req.TargetRateLimit
@@ -118,7 +136,7 @@ func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPo
 	// A cancelled context (client closed the stream) signals the remote
 	// script to stop the same way Ctrl-C would, rather than leaving it
 	// running on the remote box after we've stopped listening.
-	stopped := false
+	stopped = false
 	go func() {
 		<-ctx.Done()
 		stopped = true
@@ -126,7 +144,7 @@ func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPo
 		_ = session.Close()
 	}()
 
-	openPorts := make(map[string][]int)
+	openPorts = make(map[string][]int)
 	portsDoneByIP := make(map[string]int)
 	var mu sync.Mutex
 
@@ -161,12 +179,7 @@ func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPo
 
 	_ = session.Wait() // exit status is uninteresting here — SIGINT on cancel legitimately makes this non-zero
 
-	if stopped {
-		events <- BulkAuditEvent{Type: "stopped"}
-		return nil
-	}
-	events <- BulkAuditEvent{Type: "done", Result: buildAuditResult(targets, openPorts, len(ports))}
-	return nil
+	return openPorts, stopped, nil
 }
 
 func buildSSHClientConfig(req BulkPortAuditRequest) (*ssh.ClientConfig, error) {
