@@ -55,14 +55,26 @@ const (
 	minAuditDialTimeoutMs             = 100
 	maxAuditDialTimeoutMs             = 5000
 
-	// minMaxConcurrentDials/maxMaxConcurrentDials bound an explicitly-set
-	// MaxConcurrentDials. There's no fixed *default* — left unset, the
-	// job-wide cap is computed from the actual target count and the
-	// per-target burst size (see runLocalAudit), because a fixed number
-	// here would either be needlessly restrictive for small jobs or (as
-	// happened before this was a formula) silently throttle a large job
-	// back down no matter how high its configured rate is raised.
+	// minMaxConcurrentDials bounds an explicitly-set MaxConcurrentDials
+	// from below. There's no fixed *default* — left unset, the job-wide
+	// cap is computed from the actual target count and the per-target
+	// burst size (see runLocalAudit), because a fixed number here would
+	// either be needlessly restrictive for small jobs or silently
+	// throttle a large job back down no matter how high its configured
+	// rate is raised.
 	minMaxConcurrentDials = 10
+
+	// maxMaxConcurrentDials, unlike the rate ceiling above, IS a real,
+	// necessary limit — not a "detection risk" guess. Every concurrent
+	// dial holds a real OS socket/ephemeral port for the duration of its
+	// timeout; Windows' default dynamic port range is ~16,000 ports
+	// total, shared with every other process and with sockets still
+	// lingering in TIME_WAIT after they close. Letting the auto-computed
+	// concurrency grow unbounded (high rate × many targets × a long
+	// timeout all multiply together) can exhaust that pool and crash the
+	// whole process — this happened in testing. This clamp applies to
+	// BOTH the auto-computed value and an explicitly-set one; there is no
+	// "unlimited" option for this setting.
 	maxMaxConcurrentDials = 2000
 
 	// defaultPortRetries is how many extra attempts an ambiguous
@@ -574,18 +586,19 @@ func (s *BulkPortAuditService) runLocalAuditCore(ctx context.Context, targets []
 	if maxConcurrentDials <= 0 {
 		// Auto: exactly as much room as the already-configured rate/timeout
 		// legitimately need across every target — no extra throttling on
-		// top of what the user already asked for, and deliberately NOT
-		// clamped to maxMaxConcurrentDials (that bound only applies when
-		// the user explicitly sets this field themselves, in CreateJob) —
-		// clamping the auto-computed value here would silently re-cap a
-		// high configured rate back down once enough targets/rate push
-		// past it, the exact same class of bug a fixed default caused
-		// before this became a formula.
+		// top of what the user already asked for. Still clamped to
+		// maxMaxConcurrentDials afterwards (see that constant's comment) —
+		// that clamp is a real OS socket-exhaustion limit, not an
+		// arbitrary "detection risk" cap, so it applies here too, not just
+		// to an explicitly-set value.
 		sum := 0
 		for _, t := range targets {
 			sum += maxInFlightFor(dialTimeoutFor(t))
 		}
 		maxConcurrentDials = sum
+		if maxConcurrentDials > maxMaxConcurrentDials {
+			maxConcurrentDials = maxMaxConcurrentDials
+		}
 	}
 	globalSem := make(chan struct{}, maxConcurrentDials)
 
