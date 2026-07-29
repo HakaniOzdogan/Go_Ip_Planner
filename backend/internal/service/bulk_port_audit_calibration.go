@@ -21,11 +21,17 @@ const (
 	calibrationRTTProbeTimeout      = 1500 * time.Millisecond
 	calibrationRTTSampleSize        = 8
 	calibrationRampStartRate        = 5.0
-	calibrationRampMaxSteps         = 6 // 5,10,20,40,80,160 (clamped to maxTargetPortsPerSecond)
+	calibrationRampMaxSteps         = 7 // 5,10,20,40,80,160,200(clamped) — the loop also stops as soon as it reaches maxTargetPortsPerSecond, whichever comes first
 	calibrationStepPortCount        = 20
 	calibrationDegradationThreshold = 0.20 // +20 percentage points of filtered results over baseline = back off
-	calibrationTimeoutMargin        = 1.5
-	calibrationRateBackoff          = 0.8
+	// calibrationLatencyDegradationFactor is the other degradation signal:
+	// connect()-level probing usually shows real overload as slower
+	// responses long before it shows up as more filtered results, so a
+	// step whose average definitive-response time grows past this
+	// multiple of the phase-1 baseline is treated as degraded too.
+	calibrationLatencyDegradationFactor = 2.0
+	calibrationTimeoutMargin            = 1.5
+	calibrationRateBackoff              = 0.8
 
 	// calibrationStepBudget bounds one ramp step's wall-clock time — the
 	// step's dial loop is sequential/blocking (unlike the main scan's
@@ -230,12 +236,25 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 	if baselineTotal > 0 {
 		baselineFilteredRatio = float64(baselineFiltered) / float64(baselineTotal)
 	}
+	baselineAvgMs := 0.0
+	if len(definitiveTimes) > 0 {
+		var sum time.Duration
+		for _, t := range definitiveTimes {
+			sum += t
+		}
+		baselineAvgMs = float64(sum.Milliseconds()) / float64(len(definitiveTimes))
+	}
 
 	// Phase 2: rate ramp. Each step holds a fixed rate for a short burst;
-	// if the filtered-result ratio jumps well above the phase-1 baseline,
-	// that's read as the target (or path) starting to struggle, and the
-	// ramp stops — the last step that looked normal, backed off by
-	// calibrationRateBackoff, becomes the recommendation.
+	// two independent signals can call it degraded: the filtered-result
+	// ratio jumping well above the phase-1 baseline, or — usually the
+	// first thing to move under real load — the average response time of
+	// DEFINITIVE (non-filtered) replies growing well past the phase-1
+	// baseline latency. Either one stops the ramp; the last step that
+	// looked normal, backed off by calibrationRateBackoff, becomes the
+	// recommendation. The loop keeps going until it either hits real
+	// degradation or actually reaches maxTargetPortsPerSecond — it
+	// doesn't just run out of steps short of the true ceiling.
 	dialTimeout := time.Duration(result.RecommendedDialTimeoutMs) * time.Millisecond
 	rate := calibrationRampStartRate
 	lastGoodRate := rate
@@ -243,15 +262,17 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 		if ctx.Err() != nil {
 			break
 		}
-		progress("ramp", step+1)
 		if rate > maxTargetPortsPerSecond {
 			rate = maxTargetPortsPerSecond
 		}
+		progress("ramp", step+1)
 		interval := time.Duration(float64(time.Second) / rate)
 
 		stepStart := time.Now()
 		filteredCount := 0
 		attempted := 0
+		var stepDefiniteSum time.Duration
+		stepDefiniteCount := 0
 		for i := 0; i < calibrationStepPortCount; i++ {
 			if ctx.Err() != nil || time.Since(stepStart) > calibrationStepBudget {
 				break
@@ -259,13 +280,18 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 			port := nextPort()
 			start := time.Now()
 			status := dialPort(ctx, dialTimeout, target.ip, port)
+			elapsed := time.Since(start)
 			attempted++
 			if status == "filtered" {
 				filteredCount++
-			} else if status == "open" {
-				openPorts = append(openPorts, port)
+			} else {
+				stepDefiniteSum += elapsed
+				stepDefiniteCount++
+				if status == "open" {
+					openPorts = append(openPorts, port)
+				}
 			}
-			if remaining := interval - time.Since(start); remaining > 0 {
+			if remaining := interval - elapsed; remaining > 0 {
 				select {
 				case <-ctx.Done():
 				case <-time.After(remaining):
@@ -277,7 +303,15 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 		}
 
 		stepFilteredRatio := float64(filteredCount) / float64(attempted)
-		if stepFilteredRatio-baselineFilteredRatio > calibrationDegradationThreshold {
+		filteredDegraded := stepFilteredRatio-baselineFilteredRatio > calibrationDegradationThreshold
+
+		latencyDegraded := false
+		if baselineAvgMs > 0 && stepDefiniteCount > 0 {
+			stepAvgMs := float64(stepDefiniteSum.Milliseconds()) / float64(stepDefiniteCount)
+			latencyDegraded = stepAvgMs > baselineAvgMs*calibrationLatencyDegradationFactor
+		}
+
+		if filteredDegraded || latencyDegraded {
 			break // degradation at this rate — lastGoodRate (previous step) stands
 		}
 		lastGoodRate = rate

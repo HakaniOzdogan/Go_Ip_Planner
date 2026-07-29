@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ChevronDown, ChevronUp, Download, Gauge, Plug, Plus, ScanSearch, Square, Trash2, Upload } from '@lucide/vue'
 import {
   createAuditJob,
@@ -302,6 +302,57 @@ const estimatedDuration = computed(() => {
   return `~${(minutes / 60).toFixed(1)} saat`
 })
 
+function formatSeconds(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.round(totalSeconds))
+  if (seconds < 60) return `${seconds} sn`
+  const minutes = Math.floor(seconds / 60)
+  const secs = seconds % 60
+  if (minutes < 60) return `${minutes} dk ${secs} sn`
+  const hours = Math.floor(minutes / 60)
+  return `${hours} sa ${minutes % 60} dk`
+}
+
+// Geçen süre ve kalan süre tahmini, taramanın başındaki tek seferlik
+// (statik) tahminden farklı olarak sürekli güncellenir — her saniye ve her
+// yeni ilerleme bilgisiyle, o ana kadar GERÇEKTE gözlenen hıza (portsDone ÷
+// geçen süre) göre yeniden hesaplanır. Bu yüzden hedefin filtreli port
+// oranı, gecikme, tekrar deneme gibi başta bilinmeyen etkenlere göre
+// zamanla artabilir ya da azalabilir — başta hesaplanan değere sabit kalmaz.
+const scanStartedAt = ref<number | null>(null)
+const nowTick = ref(Date.now())
+let tickTimer: ReturnType<typeof setInterval> | null = null
+
+function startTicker() {
+  scanStartedAt.value = Date.now()
+  nowTick.value = Date.now()
+  stopTicker()
+  tickTimer = setInterval(() => {
+    nowTick.value = Date.now()
+  }, 1000)
+}
+
+function stopTicker() {
+  if (tickTimer) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
+}
+onUnmounted(stopTicker)
+
+const elapsedSeconds = computed(() => {
+  if (!scanStartedAt.value) return 0
+  return (nowTick.value - scanStartedAt.value) / 1000
+})
+
+const dynamicRemainingSeconds = computed<number | null>(() => {
+  if (!running.value || portsDone.value <= 0 || portsTotal.value <= 0 || elapsedSeconds.value <= 0) return null
+  const observedRate = portsDone.value / elapsedSeconds.value // gerçekte gözlenen port/sn
+  const remainingPorts = portsTotal.value - portsDone.value
+  if (remainingPorts <= 0) return 0
+  if (observedRate <= 0) return null
+  return remainingPorts / observedRate
+})
+
 async function start() {
   if (running.value || !hasAnyIP.value) return
   error.value = ''
@@ -310,6 +361,7 @@ async function start() {
   liveFound.value = []
   result.value = null
   running.value = true
+  startTicker()
   try {
     const { jobId } = await createAuditJob(buildRequest())
     stop = streamAuditJob(jobId, {
@@ -326,18 +378,22 @@ async function start() {
       onDone: (auditResult) => {
         result.value = auditResult
         running.value = false
+        stopTicker()
       },
       onStopped: () => {
         running.value = false
+        stopTicker()
       },
       onError: (message) => {
         error.value = message
         running.value = false
+        stopTicker()
       },
     })
   } catch (err) {
     error.value = err instanceof BulkPortAuditApiError ? err.message : 'Tarama başlatılamadı.'
     running.value = false
+    stopTicker()
   }
 }
 
@@ -345,6 +401,7 @@ function cancelScan() {
   stop?.()
   stop = null
   running.value = false
+  stopTicker()
 }
 
 // Bayi → Müşteri → Cihaz hiyerarşisinde grupla; sadece açık portu olan
@@ -647,6 +704,14 @@ function exportCSV() {
       <div class="stat-tile">
         <div class="stat-num">{{ liveFound.length }}</div>
         <div class="stat-label">Bulunan Açık Port</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num">{{ formatSeconds(elapsedSeconds) }}</div>
+        <div class="stat-label">Geçen Süre</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num">{{ dynamicRemainingSeconds !== null ? '~' + formatSeconds(dynamicRemainingSeconds) : '—' }}</div>
+        <div class="stat-label">Kalan Süre (tahmini)</div>
       </div>
     </div>
 
