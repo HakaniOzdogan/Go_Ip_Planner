@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"time"
 
@@ -21,7 +22,15 @@ const (
 	calibrationRTTProbeTimeout      = 1500 * time.Millisecond
 	calibrationRTTSampleSize        = 8
 	calibrationRampStartRate        = 5.0
-	calibrationRampMaxSteps         = 7 // 5,10,20,40,80,160,200(clamped) — the loop also stops as soon as it reaches maxTargetPortsPerSecond, whichever comes first
+	// calibrationRampMaxSteps bounds how many times the rate can double —
+	// there's no fixed rate ceiling to stop at instead (see the note on
+	// defaultTargetPortsPerSecond): the ramp keeps going, purely driven by
+	// the degradation signal, until either it finds real degradation or
+	// runs out of steps. 12 steps from 5 reaches over 20000/s, which is
+	// far beyond anything a real target would tolerate without
+	// degrading — this is just a loop-termination safety valve, not a
+	// meaningful ceiling.
+	calibrationRampMaxSteps         = 12
 	calibrationStepPortCount        = 20
 	calibrationDegradationThreshold = 0.20 // +20 percentage points of filtered results over baseline = back off
 	// calibrationLatencyDegradationFactor is the other degradation signal:
@@ -332,19 +341,16 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 		return filteredDegraded || latencyDegraded, attempted
 	}
 
-	// Phase 2a: coarse doubling — the loop keeps going until it either
-	// hits real degradation (recording badRate) or actually reaches
-	// maxTargetPortsPerSecond, it doesn't just run out of steps short of
-	// the true ceiling.
+	// Phase 2a: coarse doubling — no fixed rate ceiling to stop at; the
+	// loop keeps going until it either hits real degradation (recording
+	// badRate) or runs out of steps (calibrationRampMaxSteps, a loop
+	// safety valve, not a meaningful limit).
 	rate := calibrationRampStartRate
 	lastGoodRate := rate
 	badRate := 0.0
 	for step := 0; step < calibrationRampMaxSteps; step++ {
 		if ctx.Err() != nil {
 			break
-		}
-		if rate > maxTargetPortsPerSecond {
-			rate = maxTargetPortsPerSecond
 		}
 		degraded, attempted := testRampRate(rate)
 		if attempted == 0 {
@@ -356,9 +362,6 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 			break
 		}
 		lastGoodRate = rate
-		if rate >= maxTargetPortsPerSecond {
-			break
-		}
 		rate *= 2
 	}
 
@@ -415,7 +418,7 @@ func buildCalibrationSummary(results []CalibrationTargetResult) CalibrationSumma
 	summary := CalibrationSummary{Targets: results}
 	domesticMax := 0
 	intlMax := 0
-	minRate := maxTargetPortsPerSecond
+	minRate := math.Inf(1) // no fixed rate ceiling to start from anymore — track the true minimum seen
 	for _, r := range results {
 		if r.IsDomestic {
 			if r.RecommendedDialTimeoutMs > domesticMax {
@@ -435,6 +438,9 @@ func buildCalibrationSummary(results []CalibrationTargetResult) CalibrationSumma
 	}
 	if intlMax == 0 {
 		intlMax = defaultDialTimeoutInternationalMs
+	}
+	if math.IsInf(minRate, 1) {
+		minRate = defaultTargetPortsPerSecond // no results at all — nothing measured, fall back
 	}
 	summary.RecommendedDialTimeoutDomesticMs = domesticMax
 	summary.RecommendedDialTimeoutInternationalMs = intlMax

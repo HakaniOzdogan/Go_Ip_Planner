@@ -27,8 +27,15 @@ const (
 	// concurrently (instead of hammering one target fast) is what keeps
 	// overall throughput reasonable despite each target seeing a slow,
 	// unremarkable trickle of connections.
+	//
+	// There's deliberately no upper clamp on the rate itself — an
+	// arbitrary "detection risk" ceiling here had no actual measurement
+	// behind it (unlike this default, which is at least tied to the IDS
+	// Monitor's own threshold). The real resource-protection limit is
+	// MaxConcurrentDials/maxMaxConcurrentDials below, which bounds actual
+	// concurrent connections regardless of how high a rate is configured
+	// to produce them.
 	defaultTargetPortsPerSecond = 5.0
-	maxTargetPortsPerSecond     = 200.0
 
 	// defaultDialTimeoutDomesticMs/defaultDialTimeoutInternationalMs are
 	// shorter than Port Checker's own portDialTimeout (2s) — Bulk Port
@@ -316,8 +323,6 @@ func (s *BulkPortAuditService) CreateJob(ctx context.Context, req BulkPortAuditR
 	}
 	if req.TargetRateLimit <= 0 {
 		req.TargetRateLimit = defaultTargetPortsPerSecond
-	} else if req.TargetRateLimit > maxTargetPortsPerSecond {
-		req.TargetRateLimit = maxTargetPortsPerSecond
 	}
 
 	if req.DialTimeoutDomesticMs <= 0 {
@@ -569,18 +574,18 @@ func (s *BulkPortAuditService) runLocalAuditCore(ctx context.Context, targets []
 	if maxConcurrentDials <= 0 {
 		// Auto: exactly as much room as the already-configured rate/timeout
 		// legitimately need across every target — no extra throttling on
-		// top of what the user already asked for. A fixed default here
-		// would either be wasteful for a small job or, worse, silently cap
-		// a large/fast job well below its configured rate regardless of
-		// how high that rate is set.
+		// top of what the user already asked for, and deliberately NOT
+		// clamped to maxMaxConcurrentDials (that bound only applies when
+		// the user explicitly sets this field themselves, in CreateJob) —
+		// clamping the auto-computed value here would silently re-cap a
+		// high configured rate back down once enough targets/rate push
+		// past it, the exact same class of bug a fixed default caused
+		// before this became a formula.
 		sum := 0
 		for _, t := range targets {
 			sum += maxInFlightFor(dialTimeoutFor(t))
 		}
 		maxConcurrentDials = sum
-		if maxConcurrentDials > maxMaxConcurrentDials {
-			maxConcurrentDials = maxMaxConcurrentDials
-		}
 	}
 	globalSem := make(chan struct{}, maxConcurrentDials)
 

@@ -114,6 +114,8 @@ func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req Bu
 	if maxConcurrentDials <= 0 {
 		// Same "auto, no extra throttling" default as runLocalAudit — sum
 		// each target's own burst size (domestic vs international).
+		// Deliberately not clamped to maxMaxConcurrentDials here — see the
+		// comment on the equivalent auto-compute in runLocalAudit.
 		sum := 0
 		for _, t := range targets {
 			ts := intlTimeoutSeconds
@@ -123,9 +125,6 @@ func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req Bu
 			sum += maxInFlightFor(ts)
 		}
 		maxConcurrentDials = sum
-		if maxConcurrentDials > maxMaxConcurrentDials {
-			maxConcurrentDials = maxMaxConcurrentDials
-		}
 	}
 	script := buildRemoteAuditScript(targets, ports, req.PortMode, rate, domesticTimeoutSeconds, intlTimeoutSeconds, maxConcurrentDials, portRetries)
 	go func() {

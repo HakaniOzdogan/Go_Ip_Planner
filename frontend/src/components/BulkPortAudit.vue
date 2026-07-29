@@ -594,7 +594,7 @@ function exportCSV() {
         </label>
         <label class="field">
           <span>Hedef Başına Hız (port/saniye)</span>
-          <input v-model.number="targetRateLimit" type="number" min="0.1" max="200" step="0.5" :disabled="running" />
+          <input v-model.number="targetRateLimit" type="number" min="0.1" step="0.5" :disabled="running" />
         </label>
       </div>
       <p class="mail-receiver-status-note">
