@@ -33,7 +33,6 @@ import MailReceiverInfo from './components/MailReceiverInfo.vue'
 import IDSMonitor from './components/IDSMonitor.vue'
 import IDSMonitorInfo from './components/IDSMonitorInfo.vue'
 import BulkPortAudit from './components/BulkPortAudit.vue'
-import BulkPortAuditInfo from './components/BulkPortAuditInfo.vue'
 import {
   calculateIp,
   getCalculation,
@@ -542,10 +541,7 @@ onMounted(async () => {
           <p class="eyebrow">Network Tools</p>
           <h2>Toplu Port Denetimi</h2>
         </div>
-        <div v-if="visitedTabs.has('bulk-port-audit')" class="tool-layout">
-          <aside class="tool-sidebar">
-            <BulkPortAuditInfo />
-          </aside>
+        <div v-if="visitedTabs.has('bulk-port-audit')" class="audit-full-width">
           <BulkPortAudit />
         </div>
       </section>

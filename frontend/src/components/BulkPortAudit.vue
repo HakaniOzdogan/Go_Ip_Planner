@@ -170,7 +170,7 @@ const localPortsDone = ref(0)
 const localPortsTotal = ref(0)
 const remotePortsDone = ref(0)
 const remotePortsTotal = ref(0)
-const liveFound = ref<{ ip: string; port: number; deviceName: string }[]>([])
+const liveFound = ref<{ ip: string; port: number; deviceName: string; source?: 'local' | 'remote' }[]>([])
 const result = ref<BulkPortAuditResult | null>(null)
 const expandedGroups = ref<Set<string>>(new Set())
 
@@ -220,6 +220,10 @@ let stopCalibration: (() => void) | null = null
 
 function phaseLabel(phase: 'rtt' | 'ramp' | 'refine'): string {
   return phase === 'rtt' ? 'RTT ölçümü' : phase === 'ramp' ? 'hız rampası' : 'ince arama'
+}
+
+function sourceLabel(source: 'local' | 'remote' | undefined): string {
+  return source === 'remote' ? 'Uzak Sunucu' : 'Yerel'
 }
 
 async function runCalibration() {
@@ -426,8 +430,8 @@ async function start() {
           portsTotal.value = total
         }
       },
-      onPortOpen: (ip, port, deviceName) => {
-        liveFound.value.unshift({ ip, port, deviceName })
+      onPortOpen: (ip, port, deviceName, source) => {
+        liveFound.value.unshift({ ip, port, deviceName, source })
       },
       onDone: (auditResult) => {
         result.value = auditResult
@@ -545,18 +549,18 @@ function exportCSV() {
       </button>
     </section>
 
-    <section class="audit-json-import">
-      <h3 class="whois-section-title">JSON'dan İçe Aktar (opsiyonel)</h3>
+    <details class="audit-collapsible audit-json-import">
+      <summary>JSON'dan İçe Aktar (opsiyonel)</summary>
       <textarea v-model="jsonImportText" rows="4" placeholder='{"devices": [{"device_name": "...", "customer_name": "...", "dealer_name": "...", "ip_addresses": ["..."]}]}'></textarea>
       <button type="button" class="secondary-button" @click="importFromJSON">
         <Upload :size="14" />
         <span>İçe Aktar (üzerine yazar)</span>
       </button>
       <p v-if="jsonImportError" class="inline-error">{{ jsonImportError }}</p>
-    </section>
+    </details>
 
-    <section class="audit-calibration">
-      <h3 class="whois-section-title">Sınırları Tespit Et (opsiyonel)</h3>
+    <details class="audit-collapsible audit-calibration">
+      <summary>Sınırları Tespit Et (opsiyonel)</summary>
       <p class="mail-receiver-status-note">
         Taramadan önce her hedefe gerçek ölçüm denemeleri yapılır — gerçek gecikmeye (RTT) göre güvenli bir port yanıt bekleme süresi, ve hedef kademeli olarak zorlanarak güvenli bir azami hız önerilir. <strong>Bu, normal taramadan daha görünür/agresif bir test trafiğidir</strong> ve hedef başına birkaç on saniye sürebilir.
         <template v-if="origin === 'ssh' || origin === 'hybrid'">
@@ -614,7 +618,7 @@ function exportCSV() {
           <span>Ayarlara Uygula</span>
         </button>
       </div>
-    </section>
+    </details>
 
     <form class="mail-form" @submit.prevent="running ? cancelScan() : start()">
       <div class="field-row">
@@ -821,6 +825,7 @@ function exportCSV() {
       <ul class="receiver-conversation">
         <li v-for="(f, i) in liveFound.slice(0, 50)" :key="i" class="receiver-bubble">
           <strong>{{ f.deviceName || f.ip }}</strong> — {{ f.ip }}:{{ f.port }}
+          <span v-if="origin === 'hybrid'" class="audit-source-badge" :class="f.source">{{ sourceLabel(f.source) }}</span>
         </li>
       </ul>
     </section>
@@ -844,13 +849,20 @@ function exportCSV() {
           </div>
           <table v-if="expandedGroups.has(dealer.dealerName + '|' + customer.customerName)" class="audit-report-table">
             <thead>
-              <tr><th>Cihaz</th><th>IP</th><th>Konum</th><th>Açık Portlar</th></tr>
+              <tr>
+                <th>Cihaz</th><th>IP</th><th>Konum</th>
+                <th v-if="origin === 'hybrid'">Kaynak</th>
+                <th>Açık Portlar</th>
+              </tr>
             </thead>
             <tbody>
               <tr v-for="target in customer.targets" :key="target.ip">
                 <td>{{ target.deviceName }}</td>
                 <td class="dns-mono">{{ target.ip }}</td>
                 <td>{{ target.isDomestic ? 'Yurt İçi' : 'Yurt Dışı' }}</td>
+                <td v-if="origin === 'hybrid'">
+                  <span class="audit-source-badge" :class="target.isDomestic ? 'local' : 'remote'">{{ target.isDomestic ? 'Yerel' : 'Uzak Sunucu' }}</span>
+                </td>
                 <td class="dns-mono">{{ target.openPorts.join(', ') }}</td>
               </tr>
             </tbody>

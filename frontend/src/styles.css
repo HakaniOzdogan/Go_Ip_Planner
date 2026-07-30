@@ -2535,6 +2535,63 @@ th.sortable-th:hover {
   font-size: 12px;
 }
 
+.audit-full-width {
+  max-width: 880px;
+}
+
+.audit-source-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.audit-source-badge.local {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.audit-source-badge.remote {
+  background: #fde8cc;
+  color: #a15c00;
+}
+
+.audit-collapsible {
+  margin-top: 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 16px 16px;
+}
+
+.audit-collapsible > summary {
+  padding: 12px 0;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  list-style: none;
+}
+
+.audit-collapsible > summary::-webkit-details-marker {
+  display: none;
+}
+
+.audit-collapsible > summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 8px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.audit-collapsible[open] > summary::before {
+  transform: rotate(90deg);
+}
+
 .audit-report-table th,
 .audit-report-table td {
   padding: 6px 12px;

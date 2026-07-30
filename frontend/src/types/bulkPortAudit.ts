@@ -77,7 +77,7 @@ export type BulkPortAuditResult = {
 export type BulkAuditEvent =
   | { type: 'started'; portsTotal?: number }
   | { type: 'progress'; portsDone: number; portsTotal: number; source?: 'local' | 'remote' }
-  | { type: 'port_open'; ip: string; port: number; deviceName: string }
+  | { type: 'port_open'; ip: string; port: number; deviceName: string; source?: 'local' | 'remote' }
   | { type: 'done'; result: BulkPortAuditResult }
   | { type: 'stopped'; message?: string }
   | { type: 'error'; code: string; message: string }

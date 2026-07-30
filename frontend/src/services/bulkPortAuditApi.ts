@@ -125,7 +125,7 @@ export function streamCalibrationJob(jobId: string, handlers: CalibrationStreamH
 export type AuditStreamHandlers = {
   onStarted?: (portsTotal?: number) => void
   onProgress?: (portsDone: number, portsTotal: number, source?: 'local' | 'remote') => void
-  onPortOpen?: (ip: string, port: number, deviceName: string) => void
+  onPortOpen?: (ip: string, port: number, deviceName: string, source?: 'local' | 'remote') => void
   onDone?: (result: import('../types/bulkPortAudit').BulkPortAuditResult) => void
   onStopped?: (message?: string) => void
   onError?: (message: string) => void
@@ -145,7 +145,7 @@ export function streamAuditJob(jobId: string, handlers: AuditStreamHandlers): ()
     } else if (event.type === 'progress') {
       handlers.onProgress?.(event.portsDone, event.portsTotal, event.source)
     } else if (event.type === 'port_open') {
-      handlers.onPortOpen?.(event.ip, event.port, event.deviceName)
+      handlers.onPortOpen?.(event.ip, event.port, event.deviceName, event.source)
     } else if (event.type === 'done') {
       handlers.onDone?.(event.result)
       source.close()

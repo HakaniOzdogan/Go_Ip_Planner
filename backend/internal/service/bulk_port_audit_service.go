@@ -234,12 +234,13 @@ type BulkAuditEvent struct {
 	Result     *BulkPortAuditResult `json:"result,omitempty"`
 	Code       string               `json:"code,omitempty"`
 	Message    string               `json:"message,omitempty"`
-	// Source is only set on "progress" events in "hybrid" origin runs —
-	// "local" or "remote", identifying which half of the split that
-	// particular progress reading belongs to (the two run at different
-	// per-target-average rates, so they're reported separately rather
-	// than combined into one misleading number). Empty in every other
-	// (non-hybrid) scenario.
+	// Source is only set on "progress" and "port_open" events in "hybrid"
+	// origin runs — "local" or "remote", identifying which half of the
+	// split a progress reading or a found port came from (progress is
+	// reported separately per half rather than combined into one
+	// misleading number, since the two run at different per-target-average
+	// rates; port_open is tagged so the UI can show where each result came
+	// from). Empty in every other (non-hybrid) scenario.
 	Source string `json:"source,omitempty"`
 }
 
@@ -734,7 +735,7 @@ func (s *BulkPortAuditService) runHybridAudit(ctx context.Context, req BulkPortA
 		go func() {
 			defer wg.Done()
 			for ev := range localEvents {
-				if ev.Type == "progress" {
+				if ev.Type == "progress" || ev.Type == "port_open" {
 					ev.Source = "local"
 				}
 				events <- ev
@@ -754,7 +755,7 @@ func (s *BulkPortAuditService) runHybridAudit(ctx context.Context, req BulkPortA
 		go func() {
 			defer wg.Done()
 			for ev := range remoteEvents {
-				if ev.Type == "progress" {
+				if ev.Type == "progress" || ev.Type == "port_open" {
 					ev.Source = "remote"
 				}
 				events <- ev

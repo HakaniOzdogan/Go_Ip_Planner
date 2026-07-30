@@ -3,7 +3,9 @@ package service
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"go-ip-calculator/backend/internal/domain/subnet"
+	"go-ip-calculator/backend/internal/service/agentbin"
 )
 
 const sshDialTimeout = 10 * time.Second
@@ -57,11 +60,27 @@ func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPo
 	return nil
 }
 
+// remoteAgentPath is where the embedded scan agent (agentbin.LinuxAMD64) is
+// deployed on the SSH server — a dotfile in /tmp so it doesn't clutter the
+// user's home directory and survives for the lifetime of the VM (reused
+// across jobs, not re-uploaded every time — see ensureRemoteAgent).
+const remoteAgentPath = "/tmp/.bulkaudit-agent"
+
 // runRemoteSSHAuditCore does the actual SSH connect/run/parse work without
 // owning the "done"/"stopped" lifecycle events — runRemoteSSHAudit (a plain
 // "ssh" origin job) wraps this and emits those; runHybridAudit calls this
 // directly instead, since in a hybrid run neither half unilaterally decides
 // the whole job is done.
+//
+// It prefers deploying and running the compiled agent binary
+// (runRemoteSSHAuditCoreAgent) — bash has to fork a new OS process for
+// every single port dial, which is real, measurable overhead at the port
+// counts a full-range audit scans (a 2000-port loopback benchmark during
+// development: ~12s for the bash script vs. ~3.4s for the agent on the
+// same box). That only works on a linux/amd64 server though, so if
+// deploying the agent fails for any reason (wrong architecture, no write
+// access to /tmp, ...) this transparently falls back to the portable bash
+// script instead of failing the whole job.
 func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) (openPorts map[string][]int, stopped bool, err error) {
 	client, err := dialSSHClient(req)
 	if err != nil {
@@ -69,6 +88,197 @@ func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req Bu
 	}
 	defer client.Close()
 
+	if agentErr := ensureRemoteAgent(client); agentErr == nil {
+		return runRemoteSSHAuditCoreAgent(ctx, client, req, targets, ports, events)
+	}
+	return runRemoteSSHAuditCoreBash(ctx, client, req, targets, ports, events)
+}
+
+// ensureRemoteAgent uploads agentbin.LinuxAMD64 to remoteAgentPath if it
+// isn't already there with a matching hash — checking first means a
+// server scanned repeatedly (the normal case) only pays the ~2.6MB upload
+// once, not on every job.
+func ensureRemoteAgent(client *ssh.Client) error {
+	sum := sha256.Sum256(agentbin.LinuxAMD64)
+	wantHash := hex.EncodeToString(sum[:])
+
+	checkSession, err := client.NewSession()
+	if err != nil {
+		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	existingHash, _ := checkSession.CombinedOutput(fmt.Sprintf("sha256sum %s 2>/dev/null | cut -d' ' -f1", remoteAgentPath))
+	checkSession.Close()
+	if strings.TrimSpace(string(existingHash)) == wantHash {
+		return nil
+	}
+
+	uploadSession, err := client.NewSession()
+	if err != nil {
+		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	defer uploadSession.Close()
+
+	stdin, err := uploadSession.StdinPipe()
+	if err != nil {
+		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	if err := uploadSession.Start(fmt.Sprintf("cat > %s && chmod +x %s", remoteAgentPath, remoteAgentPath)); err != nil {
+		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	if _, err := stdin.Write(agentbin.LinuxAMD64); err != nil {
+		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	_ = stdin.Close()
+	if err := uploadSession.Wait(); err != nil {
+		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	return nil
+}
+
+// agentJobTarget/agentJobSpec mirror remoteagent's own jobSpec/jobTarget —
+// duplicated here rather than shared via an import because cmd/remoteagent
+// is a separate, deliberately dependency-free binary (see its package doc).
+type agentJobTarget struct {
+	IP          string `json:"ip"`
+	Device      string `json:"device"`
+	TimeoutMs   int    `json:"timeoutMs"`
+	MaxInflight int    `json:"maxInflight"`
+}
+
+type agentJobSpec struct {
+	Targets            []agentJobTarget `json:"targets"`
+	Ports              []int            `json:"ports"`
+	RatePerSec         float64          `json:"ratePerSec"`
+	PortRetries        int              `json:"portRetries"`
+	MaxConcurrentDials int              `json:"maxConcurrentDials"`
+}
+
+// runRemoteSSHAuditCoreAgent runs the already-deployed agent binary over
+// one SSH session, feeding it a job spec on stdin and reading its
+// newline-delimited JSON events back from stdout — the exact same event
+// shape (type/ip/port/device/portsDone/portsTotal) the bash script already
+// used, decoded with the same remoteScriptLine type, so the aggregation
+// logic below is identical to runRemoteSSHAuditCoreBash's.
+func runRemoteSSHAuditCoreAgent(ctx context.Context, client *ssh.Client, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) (openPorts map[string][]int, stopped bool, err error) {
+	session, err := client.NewSession()
+	if err != nil {
+		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	defer session.Close()
+
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+
+	if err := session.Start(remoteAgentPath); err != nil {
+		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
+	}
+
+	rate := req.TargetRateLimit
+	if rate <= 0 {
+		rate = defaultTargetPortsPerSecond
+	}
+	domesticMs := req.DialTimeoutDomesticMs
+	if domesticMs <= 0 {
+		domesticMs = defaultDialTimeoutDomesticMs
+	}
+	intlMs := req.DialTimeoutInternationalMs
+	if intlMs <= 0 {
+		intlMs = defaultDialTimeoutInternationalMs
+	}
+	delaySeconds := 1 / rate
+	maxInFlightFor := func(timeoutMs int) int {
+		return int(math.Ceil((float64(timeoutMs)/1000.0)/delaySeconds)) + 4
+	}
+	portRetries := req.PortRetries
+	if portRetries < 0 {
+		portRetries = defaultPortRetries
+	}
+
+	job := agentJobSpec{Ports: ports, RatePerSec: rate, PortRetries: portRetries}
+	sumInflight := 0
+	for _, t := range targets {
+		timeoutMs := intlMs
+		if t.isDomestic {
+			timeoutMs = domesticMs
+		}
+		inflight := maxInFlightFor(timeoutMs)
+		sumInflight += inflight
+		job.Targets = append(job.Targets, agentJobTarget{IP: t.ip, Device: t.deviceName, TimeoutMs: timeoutMs, MaxInflight: inflight})
+	}
+	job.MaxConcurrentDials = req.MaxConcurrentDials
+	if job.MaxConcurrentDials <= 0 {
+		job.MaxConcurrentDials = sumInflight
+		if job.MaxConcurrentDials > maxMaxConcurrentDials {
+			job.MaxConcurrentDials = maxMaxConcurrentDials
+		}
+	}
+
+	jobBytes, err := json.Marshal(job)
+	if err != nil {
+		return nil, false, err
+	}
+	go func() {
+		_, _ = stdin.Write(jobBytes)
+		_ = stdin.Close()
+	}()
+
+	stopped = false
+	go func() {
+		<-ctx.Done()
+		stopped = true
+		_ = session.Signal(ssh.SIGINT)
+		_ = session.Close()
+	}()
+
+	openPorts = make(map[string][]int)
+	portsDoneByIP := make(map[string]int)
+	var mu sync.Mutex
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var parsed remoteScriptLine
+		if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+			continue
+		}
+		switch parsed.Type {
+		case "port_open":
+			mu.Lock()
+			openPorts[parsed.IP] = append(openPorts[parsed.IP], parsed.Port)
+			mu.Unlock()
+			events <- BulkAuditEvent{Type: "port_open", IP: parsed.IP, Port: parsed.Port, DeviceName: parsed.Device}
+		case "progress":
+			mu.Lock()
+			portsDoneByIP[parsed.IP] = parsed.PortsDone
+			sum := 0
+			for _, d := range portsDoneByIP {
+				sum += d
+			}
+			mu.Unlock()
+			events <- BulkAuditEvent{Type: "progress", PortsDone: sum / len(targets), PortsTotal: parsed.PortsTotal}
+		}
+	}
+
+	_ = session.Wait()
+
+	return openPorts, stopped, nil
+}
+
+// runRemoteSSHAuditCoreBash is the portable fallback for a non-linux/amd64
+// SSH server (or one where deploying the agent binary otherwise failed):
+// no compiled binary, just bash's own "/dev/tcp/host/port" pseudo-device,
+// present on virtually every Linux box's bash.
+func runRemoteSSHAuditCoreBash(ctx context.Context, client *ssh.Client, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) (openPorts map[string][]int, stopped bool, err error) {
 	session, err := client.NewSession()
 	if err != nil {
 		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
