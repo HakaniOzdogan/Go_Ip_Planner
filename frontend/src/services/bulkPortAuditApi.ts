@@ -1,6 +1,5 @@
 import type { ApiError } from '../types/ipCalculation'
 import type {
-  AuditDevice,
   BulkAuditEvent,
   BulkPortAuditRequest,
   CalibrationEvent,
@@ -67,9 +66,12 @@ export async function deleteSSHProfile(id: string): Promise<void> {
 // createCalibrationJob registers a "Sınırları Tespit Et" run — same
 // register-via-POST-then-stream-via-GET split as createAuditJob/
 // streamAuditJob, for the same reason (the device list can be too large
-// for a GET query string).
-export async function createCalibrationJob(devices: AuditDevice[]): Promise<{ jobId: string; targetCount: number }> {
-  return requestJSON('/api/v1/bulk-audit/calibrate', { method: 'POST', body: JSON.stringify({ devices }) })
+// for a GET query string). Takes the same request shape as createAuditJob
+// (origin + SSH fields included): international targets are now measured
+// over the same path — local dial vs. the SSH-connected server — the real
+// scan will actually use for them, not always from this process.
+export async function createCalibrationJob(req: BulkPortAuditRequest): Promise<{ jobId: string; targetCount: number }> {
+  return requestJSON('/api/v1/bulk-audit/calibrate', { method: 'POST', body: JSON.stringify(req) })
 }
 
 export type CalibrationStreamHandlers = {

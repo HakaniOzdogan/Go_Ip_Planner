@@ -215,6 +215,7 @@ const calibrationProgressText = ref('')
 const calibrationSummary = ref<CalibrationSummary | null>(null)
 const calibrationError = ref('')
 const calibrationSteps = ref<{ ip: string; phase: 'rtt' | 'ramp' | 'refine'; step: number; rate: number; degraded: boolean }[]>([])
+const showRampSteps = ref(false)
 let stopCalibration: (() => void) | null = null
 
 function phaseLabel(phase: 'rtt' | 'ramp' | 'refine'): string {
@@ -232,7 +233,10 @@ async function runCalibration() {
   calibrationProgressText.value = 'Başlatılıyor...'
 
   try {
-    const { jobId } = await createCalibrationJob(cleanDevices)
+    // Aynı istek şekli (origin + SSH alanları dahil) gerçek taramayla
+    // paylaşılır — yurt dışı hedefler artık gerçek taramanın kullanacağı
+    // aynı yoldan (yerel ya da SSH sunucusu üzerinden) ölçülür.
+    const { jobId } = await createCalibrationJob(buildRequest())
     stopCalibration = streamCalibrationJob(jobId, {
       onTargetProgress: (targetIndex, targetCount, ip, phase, step, rate, degraded) => {
         calibrationProgressText.value = `Hedef ${targetIndex + 1}/${targetCount} (${ip}) — ${phaseLabel(phase)}, adım ${step}`
@@ -362,13 +366,26 @@ const elapsedSeconds = computed(() => {
   return (nowTick.value - scanStartedAt.value) / 1000
 })
 
-const dynamicRemainingSeconds = computed<number | null>(() => {
-  if (!running.value || portsDone.value <= 0 || portsTotal.value <= 0 || elapsedSeconds.value <= 0) return null
-  const observedRate = portsDone.value / elapsedSeconds.value // gerçekte gözlenen port/sn
-  const remainingPorts = portsTotal.value - portsDone.value
+function estimateRemainingSeconds(done: number, total: number): number | null {
+  if (!running.value || done <= 0 || total <= 0 || elapsedSeconds.value <= 0) return null
+  const observedRate = done / elapsedSeconds.value // gerçekte gözlenen port/sn
+  const remainingPorts = total - done
   if (remainingPorts <= 0) return 0
   if (observedRate <= 0) return null
   return remainingPorts / observedRate
+}
+
+const dynamicRemainingSeconds = computed<number | null>(() => estimateRemainingSeconds(portsDone.value, portsTotal.value))
+
+// Karma modda yerel ve uzak sunucu birbirinden bağımsız hızlarda ilerler;
+// işin tamamı ikisi de bitince biter, o yüzden toplam kalan süre ikisinin
+// kendi tahmini arasındaki DAHA BÜYÜK olanı — daha yavaş olan taraf işi
+// bitirene kadar iş bitmiş sayılmaz.
+const hybridRemainingSeconds = computed<number | null>(() => {
+  const localRemaining = localPortsTotal.value > 0 ? estimateRemainingSeconds(localPortsDone.value, localPortsTotal.value) : null
+  const remoteRemaining = remotePortsTotal.value > 0 ? estimateRemainingSeconds(remotePortsDone.value, remotePortsTotal.value) : null
+  if (localRemaining === null && remoteRemaining === null) return null
+  return Math.max(localRemaining ?? 0, remoteRemaining ?? 0)
 })
 
 async function start() {
@@ -388,7 +405,14 @@ async function start() {
     const { jobId } = await createAuditJob(buildRequest())
     stop = streamAuditJob(jobId, {
       onStarted: (total) => {
-        if (total) portsTotal.value = total
+        if (!total) return
+        portsTotal.value = total
+        // The per-half progress ticks (source: 'local'/'remote') only start
+        // arriving once each half has actually scanned PROGRESS_EVERY ports
+        // — until then the denominator would sit at 0, which reads as "not
+        // tracking anything" even though the job total is already known.
+        localPortsTotal.value = total
+        remotePortsTotal.value = total
       },
       onProgress: (done, total, source) => {
         if (source === 'local') {
@@ -535,6 +559,9 @@ function exportCSV() {
       <h3 class="whois-section-title">Sınırları Tespit Et (opsiyonel)</h3>
       <p class="mail-receiver-status-note">
         Taramadan önce her hedefe gerçek ölçüm denemeleri yapılır — gerçek gecikmeye (RTT) göre güvenli bir port yanıt bekleme süresi, ve hedef kademeli olarak zorlanarak güvenli bir azami hız önerilir. <strong>Bu, normal taramadan daha görünür/agresif bir test trafiğidir</strong> ve hedef başına birkaç on saniye sürebilir.
+        <template v-if="origin === 'ssh' || origin === 'hybrid'">
+          Yurt dışı hedefler, gerçek tarama hangi yoldan geçecekse (yukarıdaki SSH sunucusu üzerinden) o yoldan ölçülür — bu sayede önerilen hız, yerelden değil gerçek bağlantı noktasından gözlenen gecikmeye göre belirlenir.
+        </template>
       </p>
       <div class="field-row">
         <button type="button" class="secondary-button" :disabled="!hasAnyIP || calibrating" @click="runCalibration">
@@ -550,13 +577,20 @@ function exportCSV() {
       <p v-if="calibrationError" class="inline-error">{{ calibrationError }}</p>
 
       <section v-if="calibrationSteps.length" class="audit-calibration-steps">
-        <h4 class="whois-section-title">Hız Rampası — Canlı</h4>
-        <ul class="receiver-conversation">
-          <li v-for="(s, i) in calibrationSteps.slice(-30).reverse()" :key="i" class="receiver-bubble">
-            <strong>{{ s.ip }}</strong> — {{ phaseLabel(s.phase) }}, adım {{ s.step }}: {{ s.rate.toFixed(1) }} port/sn
-            <span :class="s.degraded ? 'inline-error' : ''">{{ s.degraded ? ' → bozuldu' : ' → iyi' }}</span>
-          </li>
-        </ul>
+        <button type="button" class="secondary-button" @click="showRampSteps = !showRampSteps">
+          <ChevronUp v-if="showRampSteps" :size="14" />
+          <ChevronDown v-else :size="14" />
+          <span>{{ showRampSteps ? 'Hız Rampasını Gizle' : 'Hız Rampasını Göster (Canlı)' }}</span>
+        </button>
+        <template v-if="showRampSteps">
+          <h4 class="whois-section-title">Hız Rampası — Canlı</h4>
+          <ul class="receiver-conversation">
+            <li v-for="(s, i) in calibrationSteps.slice(-30).reverse()" :key="i" class="receiver-bubble">
+              <strong>{{ s.ip }}</strong> — {{ phaseLabel(s.phase) }}, adım {{ s.step }}: {{ s.rate.toFixed(1) }} port/sn
+              <span :class="s.degraded ? 'inline-error' : ''">{{ s.degraded ? ' → bozuldu' : ' → iyi' }}</span>
+            </li>
+          </ul>
+        </template>
       </section>
 
       <div v-if="calibrationSummary" class="audit-calibration-result">
@@ -756,6 +790,10 @@ function exportCSV() {
       <div class="stat-tile">
         <div class="stat-num">{{ formatSeconds(elapsedSeconds) }}</div>
         <div class="stat-label">Geçen Süre</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num">{{ hybridRemainingSeconds !== null ? '~' + formatSeconds(hybridRemainingSeconds) : '—' }}</div>
+        <div class="stat-label">Kalan Süre (tahmini)</div>
       </div>
     </div>
 

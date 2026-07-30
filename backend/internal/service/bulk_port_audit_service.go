@@ -251,14 +251,14 @@ type BulkAuditEvent struct {
 type BulkPortAuditService struct {
 	mu              sync.Mutex
 	jobs            map[string]BulkPortAuditRequest
-	calibrationJobs map[string][]AuditDevice
+	calibrationJobs map[string]BulkPortAuditRequest
 	sshProfiles     *SSHProfileService
 }
 
 func NewBulkPortAuditService(sshProfiles *SSHProfileService) *BulkPortAuditService {
 	return &BulkPortAuditService{
 		jobs:            make(map[string]BulkPortAuditRequest),
-		calibrationJobs: make(map[string][]AuditDevice),
+		calibrationJobs: make(map[string]BulkPortAuditRequest),
 		sshProfiles:     sshProfiles,
 	}
 }

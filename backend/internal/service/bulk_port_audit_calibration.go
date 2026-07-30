@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"go-ip-calculator/backend/internal/domain/subnet"
 )
 
@@ -66,6 +68,21 @@ const (
 	calibrationPerTargetDeadline = 60 * time.Second
 )
 
+// calibrationProbeFunc is the single primitive calibrateTarget's RTT/ramp
+// math is built on: "dial this port, tell me how it went and how long the
+// dial itself took". localCalibrationProbe (below) implements it by
+// dialing straight from this process; newRemoteCalibrationProber
+// (remote_calibration_ssh.go) implements it by asking a persistent script
+// on an SSH-connected server to do the dial instead — calibrateTarget's own
+// logic never has to know or care which one it was handed.
+type calibrationProbeFunc func(ctx context.Context, timeout time.Duration, ip string, port int) (status string, elapsed time.Duration)
+
+func localCalibrationProbe(ctx context.Context, timeout time.Duration, ip string, port int) (string, time.Duration) {
+	start := time.Now()
+	status := dialPort(ctx, timeout, ip, port)
+	return status, time.Since(start)
+}
+
 type CalibrationTargetResult struct {
 	IP                       string  `json:"ip"`
 	DeviceName               string  `json:"deviceName"`
@@ -106,12 +123,16 @@ type CalibrationEvent struct {
 	Message     string                   `json:"message,omitempty"`
 }
 
-// CreateCalibrationJob validates the device list and stashes it under a
-// fresh ID — same "register via POST, run via GET+SSE" split CreateJob
-// uses, and for the same reason (a device list can be too large for a GET
-// query string).
-func (s *BulkPortAuditService) CreateCalibrationJob(devices []AuditDevice) (jobID string, targetCount int, err error) {
-	targets, err := flattenAuditTargets(devices)
+// CreateCalibrationJob validates the request and stashes it under a fresh
+// ID — same "register via POST, run via GET+SSE" split CreateJob uses, and
+// for the same reason (a device list can be too large for a GET query
+// string). req carries the same Origin/SSH fields as a real scan request:
+// calibration now measures international targets over the exact same path
+// (local dial vs. the SSH-connected server) the real scan will use for
+// them, instead of always measuring from this process regardless of where
+// the scan traffic will actually originate.
+func (s *BulkPortAuditService) CreateCalibrationJob(ctx context.Context, req BulkPortAuditRequest) (jobID string, targetCount int, err error) {
+	targets, err := flattenAuditTargets(req.Devices)
 	if err != nil {
 		return "", 0, err
 	}
@@ -122,13 +143,25 @@ func (s *BulkPortAuditService) CreateCalibrationJob(devices []AuditDevice) (jobI
 		return "", 0, subnet.CodeError{Code: "TOO_MANY_TARGETS", Err: errors.New("too many target IP addresses")}
 	}
 
+	if req.Origin != "local" && req.Origin != "ssh" && req.Origin != "hybrid" {
+		return "", 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\", \"ssh\", or \"hybrid\"")}
+	}
+	if req.Origin == "ssh" || req.Origin == "hybrid" {
+		if err := s.resolveSSHProfile(ctx, &req); err != nil {
+			return "", 0, err
+		}
+		if _, err := validateHost(req.SSHHost); err != nil {
+			return "", 0, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: errors.New("a valid SSH host is required")}
+		}
+	}
+
 	id, err := newAuditJobID()
 	if err != nil {
 		return "", 0, err
 	}
 
 	s.mu.Lock()
-	s.calibrationJobs[id] = devices
+	s.calibrationJobs[id] = req
 	s.mu.Unlock()
 
 	return id, len(targets), nil
@@ -137,9 +170,17 @@ func (s *BulkPortAuditService) CreateCalibrationJob(devices []AuditDevice) (jobI
 // RunCalibration measures every target concurrently (same "one goroutine
 // per target, all running at once" shape as runLocalAudit) and streams
 // each target's result as it finishes, then a final aggregate summary.
+//
+// Targets auto-detected as domestic are always measured with a direct
+// local dial — that already reflects the real scan (local origin covers
+// all domestic traffic, even in hybrid mode). International targets use a
+// local dial only under "local" origin; under "ssh"/"hybrid" they're
+// measured through the same SSH server the real scan would route them
+// through, via one remoteCalibrationProber session per target sharing a
+// single SSH connection for the whole job.
 func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string, events chan<- CalibrationEvent) error {
 	s.mu.Lock()
-	devices, ok := s.calibrationJobs[jobID]
+	req, ok := s.calibrationJobs[jobID]
 	if ok {
 		delete(s.calibrationJobs, jobID)
 	}
@@ -148,12 +189,32 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 		return subnet.CodeError{Code: "JOB_NOT_FOUND", Err: errors.New("calibration job not found")}
 	}
 
-	targets, err := flattenAuditTargets(devices)
+	targets, err := flattenAuditTargets(req.Devices)
 	if err != nil {
 		return err
 	}
 
 	events <- CalibrationEvent{Type: "started", TargetCount: len(targets)}
+
+	remoteInternational := (req.Origin == "ssh" || req.Origin == "hybrid")
+	needsSSH := false
+	if remoteInternational {
+		for _, t := range targets {
+			if !t.isDomestic {
+				needsSSH = true
+				break
+			}
+		}
+	}
+
+	var sshClient *ssh.Client
+	if needsSSH {
+		sshClient, err = dialSSHClient(req)
+		if err != nil {
+			return err
+		}
+		defer sshClient.Close()
+	}
 
 	results := make([]CalibrationTargetResult, len(targets))
 	var wg sync.WaitGroup
@@ -171,7 +232,23 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 			// (or effectively hanging) the whole run.
 			targetCtx, cancel := context.WithTimeout(ctx, calibrationPerTargetDeadline)
 			defer cancel()
-			result := calibrateTarget(targetCtx, target, func(phase string, step int, rate float64, degraded bool) {
+
+			probe := calibrationProbeFunc(localCalibrationProbe)
+			if remoteInternational && !target.isDomestic {
+				prober, err := newRemoteCalibrationProber(sshClient)
+				if err != nil {
+					// The real scan would also fail to reach this target
+					// over SSH — reported as an uncalibrated result rather
+					// than aborting every other target's measurement.
+					results[i] = CalibrationTargetResult{IP: target.ip, DeviceName: target.deviceName, IsDomestic: target.isDomestic, RecommendedDialTimeoutMs: defaultDialTimeoutInternationalMs}
+					events <- CalibrationEvent{Type: "target_result", TargetIndex: i, TargetCount: len(targets), IP: target.ip, Result: &results[i]}
+					return
+				}
+				defer prober.close()
+				probe = prober.probe
+			}
+
+			result := calibrateTarget(targetCtx, target, probe, func(phase string, step int, rate float64, degraded bool) {
 				events <- CalibrationEvent{Type: "target_progress", TargetIndex: i, TargetCount: len(targets), IP: target.ip, Phase: phase, Step: step, Rate: rate, Degraded: degraded}
 			})
 			results[i] = result
@@ -204,10 +281,11 @@ func calibrationSamplePorts() []int {
 }
 
 // calibrateTarget runs the two-phase measurement described at the top of
-// this file against one target and returns what it learned. progress is
-// called as each phase/step advances, for the caller to turn into SSE
-// events.
-func calibrateTarget(ctx context.Context, target auditTarget, progress func(phase string, step int, rate float64, degraded bool)) CalibrationTargetResult {
+// this file against one target and returns what it learned. probe is the
+// actual dial primitive (local or SSH-remote — see calibrationProbeFunc);
+// progress is called as each phase/step advances, for the caller to turn
+// into SSE events.
+func calibrateTarget(ctx context.Context, target auditTarget, probe calibrationProbeFunc, progress func(phase string, step int, rate float64, degraded bool)) CalibrationTargetResult {
 	result := CalibrationTargetResult{IP: target.ip, DeviceName: target.deviceName, IsDomestic: target.isDomestic}
 
 	samplePorts := calibrationSamplePorts()
@@ -232,9 +310,7 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 		}
 		progress("rtt", i+1, 0, false)
 		port := nextPort()
-		start := time.Now()
-		status := dialPort(ctx, calibrationRTTProbeTimeout, target.ip, port)
-		elapsed := time.Since(start)
+		status, elapsed := probe(ctx, calibrationRTTProbeTimeout, target.ip, port)
 		baselineTotal++
 		if status == "filtered" {
 			baselineFiltered++
@@ -305,9 +381,16 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 				break
 			}
 			port := nextPort()
-			start := time.Now()
-			status := dialPort(ctx, dialTimeout, target.ip, port)
-			elapsed := time.Since(start)
+			// probeStart/callElapsed measure the whole call including any
+			// SSH round-trip — that's what has to feed the pacing below, so
+			// the target is actually probed at the requested rate. elapsed
+			// (from probe itself) is the dial-only duration used for the
+			// RTT/degradation math, which must stay free of that same
+			// round-trip time or a remote target would always look
+			// "slower" than it really is.
+			probeStart := time.Now()
+			status, elapsed := probe(ctx, dialTimeout, target.ip, port)
+			callElapsed := time.Since(probeStart)
 			attempted++
 			if status == "filtered" {
 				filteredCount++
@@ -318,7 +401,7 @@ func calibrateTarget(ctx context.Context, target auditTarget, progress func(phas
 					openPorts = append(openPorts, port)
 				}
 			}
-			if remaining := interval - elapsed; remaining > 0 {
+			if remaining := interval - callElapsed; remaining > 0 {
 				select {
 				case <-ctx.Done():
 				case <-time.After(remaining):

@@ -336,9 +336,14 @@ done <<< "$TARGETS_B64"
 	// target's own probes can be outstanding at once (sized so a probe
 	// taking the full timeout never waits for a slot — a safety valve,
 	// not a normal-case throttle), enforced with `wait -n` (bash >=4.3).
-	// Progress is reported roughly 20 times per target rather than after
-	// every single port, to avoid flooding the SSH session's stdout with
-	// one JSON line per port.
+	// Progress is reported at most once a second per target (mirroring the
+	// local-audit path's 1-second ticker) rather than after a fixed
+	// fraction of the port list — a count-based "every N ports" cadence
+	// looks fine for a quick scan but effectively never fires for a large
+	// port range at a low, rate-limited pace (e.g. "every 3276 ports" on a
+	// full 1-65535 scan can be many minutes between updates), which is
+	// exactly what showed up as "stuck at 0" during a slow international
+	// full-range scan.
 	//
 	// Each probe subshell takes one token from the global fd-9 semaphore
 	// per attempt (not for its whole retry sequence), retrying up to
@@ -350,8 +355,6 @@ done <<< "$TARGETS_B64"
 	// timeout is treated as "filtered" (retry-eligible).
 	b.WriteString(`
 PORTS_TOTAL=${#PORTS[@]}
-PROGRESS_EVERY=$(( PORTS_TOTAL / 20 ))
-[ "$PROGRESS_EVERY" -lt 1 ] && PROGRESS_EVERY=1
 
 process_target() {
   local ip="$1" devb64="$2" timeout_sec="$3" max_inflight="$4"
@@ -360,7 +363,8 @@ process_target() {
   dev=${dev//\"/\\\"}
   local filtered_threshold_ns
   filtered_threshold_ns=$(awk "BEGIN{printf \"%d\", $timeout_sec*1000000000*0.9}")
-  local i=0 inflight=0
+  local i=0 inflight=0 now_ts
+  local next_progress_ts=$(( $(date +%s) + 1 ))
   for p in "${PORTS[@]}"; do
     (
       attempt=0
@@ -391,8 +395,10 @@ process_target() {
       inflight=$((inflight - 1))
     fi
     i=$((i + 1))
-    if [ $((i % PROGRESS_EVERY)) -eq 0 ] || [ "$i" -eq "$PORTS_TOTAL" ]; then
+    now_ts=$(date +%s)
+    if [ "$i" -eq "$PORTS_TOTAL" ] || [ "$now_ts" -ge "$next_progress_ts" ]; then
       printf '{"type":"progress","ip":"%s","portsDone":%d,"portsTotal":%d}\n' "$ip" "$i" "$PORTS_TOTAL"
+      next_progress_ts=$((now_ts + 1))
     fi
     if [ "$i" -lt "$PORTS_TOTAL" ]; then
       sleep "$DELAY"

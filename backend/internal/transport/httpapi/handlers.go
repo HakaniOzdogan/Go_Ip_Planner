@@ -498,15 +498,13 @@ func (r *Router) bulkAuditJobByID(w http.ResponseWriter, req *http.Request, tail
 }
 
 func (r *Router) createCalibrationJob(w http.ResponseWriter, req *http.Request) {
-	var input struct {
-		Devices []service.AuditDevice `json:"devices"`
-	}
+	var input service.BulkPortAuditRequest
 	if err := readJSON(req, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
 		return
 	}
 
-	jobID, targetCount, err := r.deps.BulkPortAuditService.CreateCalibrationJob(input.Devices)
+	jobID, targetCount, err := r.deps.BulkPortAuditService.CreateCalibrationJob(req.Context(), input)
 	if err != nil {
 		handleError(w, err)
 		return
