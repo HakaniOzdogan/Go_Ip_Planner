@@ -6,7 +6,7 @@ export type AuditDevice = {
 }
 
 export type PortMode = 'common' | 'full' | 'custom'
-export type ScanOrigin = 'local' | 'ssh' | 'hybrid'
+export type ScanOrigin = 'local' | 'ssh' | 'hybrid' | 'dual'
 export type SSHAuthMode = 'password' | 'key'
 
 export type BulkPortAuditRequest = {
@@ -67,6 +67,10 @@ export type AuditTargetResult = {
   dealerName: string
   openPorts: number[]
   isDomestic: boolean
+  /** Only present for "dual" origin runs — see openPortsRemote. */
+  openPortsLocal?: number[]
+  /** Only present for "dual" origin runs, where every target is scanned from both the local machine and the SSH server at once — lets the report show what each side actually found, instead of just their union in openPorts. */
+  openPortsRemote?: number[]
 }
 
 export type BulkPortAuditResult = {
@@ -78,9 +82,11 @@ export type BulkAuditEvent =
   | { type: 'started'; portsTotal?: number }
   | { type: 'progress'; portsDone: number; portsTotal: number; source?: 'local' | 'remote' }
   | { type: 'port_open'; ip: string; port: number; deviceName: string; source?: 'local' | 'remote' }
+  | { type: 'throughput'; bytesPerSec: number; source?: 'local' | 'remote' }
   | { type: 'done'; result: BulkPortAuditResult }
   | { type: 'stopped'; message?: string }
-  | { type: 'error'; code: string; message: string }
+  /** source present = one half of a hybrid/dual run failed — non-fatal, the job keeps going; source absent = the whole job failed. */
+  | { type: 'error'; code: string; message: string; source?: 'local' | 'remote' }
 
 export type CalibrationTargetResult = {
   ip: string

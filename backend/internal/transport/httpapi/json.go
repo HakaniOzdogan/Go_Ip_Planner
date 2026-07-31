@@ -42,7 +42,7 @@ func handleError(w http.ResponseWriter, err error) {
 		if coded.Code == "SUBNET_LIMIT_EXCEEDED" {
 			status = http.StatusRequestEntityTooLarge
 		}
-		writeError(w, status, coded.Code, messageForCode(coded.Code), nil)
+		writeError(w, status, coded.Code, messageForCode(coded.Code, coded.Err), nil)
 		return
 	}
 
@@ -71,7 +71,7 @@ func handleError(w http.ResponseWriter, err error) {
 func apiErrorFromErr(err error) apiError {
 	var coded subnet.CodeError
 	if errors.As(err, &coded) {
-		return apiError{Code: coded.Code, Message: messageForCode(coded.Code)}
+		return apiError{Code: coded.Code, Message: messageForCode(coded.Code, coded.Err)}
 	}
 	return apiError{Code: "INTERNAL_ERROR", Message: "Unexpected server error."}
 }
@@ -87,7 +87,15 @@ func writeSSEEvent(w http.ResponseWriter, payload any) {
 	fmt.Fprintf(w, "data: %s\n\n", data)
 }
 
-func messageForCode(code string) string {
+// messageForCode returns the user-facing text for an error code. cause is
+// the underlying Go error that produced it — appended verbatim for a
+// handful of codes (SSH connect/auth) where the specific reason (a
+// passphrase-protected key, "connection refused", the server's own
+// rejection reason, ...) is exactly what the user needs to actually fix the
+// problem; a generic canned sentence alone left no way to tell those apart.
+// Left out for validation-style codes, where the canned message is already
+// the complete, actionable answer and the raw Go error would just be noise.
+func messageForCode(code string, cause error) string {
 	switch code {
 	case "INVALID_IP":
 		return "Enter a valid IPv4 address."
@@ -148,9 +156,9 @@ func messageForCode(code string) string {
 	case "INVALID_PORT_RANGE":
 		return "Enter ports as a comma-separated list and/or ranges, e.g. \"22,80,443,1000-2000\"."
 	case "SSH_CONNECT_FAILED":
-		return "Could not connect to the SSH server — check the host, port, and that it's reachable."
+		return appendCause("Could not connect to the SSH server — check the host, port, and that it's reachable.", cause)
 	case "SSH_AUTH_FAILED":
-		return "SSH authentication failed — check the username, password/key, and auth mode."
+		return appendCause("SSH authentication failed — check the username, password/key, and auth mode.", cause)
 	case "INVALID_SSH_PROFILE":
 		return "Enter a name, host, username, and a password or private key to save this connection."
 	case "SSH_PROFILE_NOT_FOUND":
@@ -158,4 +166,11 @@ func messageForCode(code string) string {
 	default:
 		return "Request is invalid."
 	}
+}
+
+func appendCause(base string, cause error) string {
+	if cause == nil {
+		return base
+	}
+	return base + " (" + cause.Error() + ")"
 }

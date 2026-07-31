@@ -36,9 +36,27 @@ function removeDevice(index: number) {
 }
 function addIP(deviceIndex: number) {
   devices.value[deviceIndex].ip_addresses.push('')
+  // Elle IP eklerken listeyi kapalı bırakmak kafa karıştırır — yeni eklenen
+  // alan görünür olsun.
+  expandedIPLists.value.add(deviceIndex)
 }
 function removeIP(deviceIndex: number, ipIndex: number) {
   devices.value[deviceIndex].ip_addresses.splice(ipIndex, 1)
+}
+
+// Bir cihazın IP listesi çok uzun olabilir (özellikle JSON'dan içe
+// aktarınca) — kısa listeler her zaman açık, uzun olanlar varsayılan kapalı
+// başlar ve bir düğmeyle tek tek açılabilir, sayfa gereksiz yere
+// uzamasın diye.
+const IP_LIST_COLLAPSE_THRESHOLD = 3
+const expandedIPLists = ref<Set<number>>(new Set())
+function toggleIPList(deviceIndex: number) {
+  if (expandedIPLists.value.has(deviceIndex)) expandedIPLists.value.delete(deviceIndex)
+  else expandedIPLists.value.add(deviceIndex)
+}
+function visibleIPCount(deviceIndex: number, total: number): number {
+  if (total <= IP_LIST_COLLAPSE_THRESHOLD || expandedIPLists.value.has(deviceIndex)) return total
+  return IP_LIST_COLLAPSE_THRESHOLD
 }
 
 const jsonImportText = ref('')
@@ -54,6 +72,9 @@ function importFromJSON() {
       dealer_name: d.dealer_name ?? '',
       ip_addresses: Array.isArray(d.ip_addresses) && d.ip_addresses.length ? d.ip_addresses : [''],
     }))
+    // Yeni içe aktarılan cihaz indexleri eskisiyle örtüşmeyebilir — kalan
+    // "açık" işaretleri yanlış cihaza uygulanmasın diye sıfırlanır.
+    expandedIPLists.value.clear()
   } catch {
     jsonImportError.value = 'Geçersiz JSON — devices dizisini içeren bir nesne bekleniyor.'
   }
@@ -65,10 +86,75 @@ const targetRateLimit = ref(5)
 const showAdvanced = ref(false)
 const dialTimeoutDomesticMs = ref<number | null>(null)
 const dialTimeoutInternationalMs = ref<number | null>(null)
+
+// Hız ön ayarları: sınırlar tespit edilmeden (kalibrasyon çalıştırılmadan)
+// önce hep bu sabit değerlerdedir — "Optimum" backend'in kendi
+// varsayılanlarını kullanır (null = 300ms/800ms). Sınırlar Tespit Et
+// çalıştırılıp "Ayarlara Uygula" ile onaylanınca, üçü de kalibrasyonun
+// bulduğu gerçek güvenli hıza göre YENİDEN hesaplanır (bkz.
+// applyCalibrationToSettings) — Hızlı, kalibrasyonun bulduğu tam güvenli
+// tavan; Optimum/Yavaş bunun oranlı, daha temkinli kesirleri. Böylece
+// kalibrasyon sonrası da üç seçenek anlamlı kalır, tek bir sabit sayıya
+// indirgenmez.
+type RatePreset = 'slow' | 'optimum' | 'fast'
+type RatePresetValue = { label: string; rate: number; domesticMs: number | null; intlMs: number | null }
+const defaultRatePresets: Record<RatePreset, RatePresetValue> = {
+  slow: { label: 'Yavaş', rate: 2, domesticMs: 500, intlMs: 1200 },
+  optimum: { label: 'Optimum', rate: 5, domesticMs: null, intlMs: null },
+  fast: { label: 'Hızlı', rate: 15, domesticMs: 150, intlMs: 500 },
+}
+const ratePresets = ref<Record<RatePreset, RatePresetValue>>({
+  slow: { ...defaultRatePresets.slow },
+  optimum: { ...defaultRatePresets.optimum },
+  fast: { ...defaultRatePresets.fast },
+})
+const ratePresetOrder: RatePreset[] = ['slow', 'optimum', 'fast']
+
+function roundRate(n: number): number {
+  return Math.max(0.1, Math.round(n * 10) / 10)
+}
+
+function applyRatePreset(preset: RatePreset) {
+  const p = ratePresets.value[preset]
+  targetRateLimit.value = p.rate
+  dialTimeoutDomesticMs.value = p.domesticMs
+  dialTimeoutInternationalMs.value = p.intlMs
+}
+
+const activeRatePreset = computed<RatePreset | null>(() => {
+  for (const key of ratePresetOrder) {
+    const p = ratePresets.value[key]
+    if (targetRateLimit.value === p.rate && dialTimeoutDomesticMs.value === p.domesticMs && dialTimeoutInternationalMs.value === p.intlMs) {
+      return key
+    }
+  }
+  return null
+})
 const maxConcurrentDials = ref<number | null>(null)
 const portRetries = ref<number | null>(null)
 const origin = ref<ScanOrigin>('local')
-const needsSSHFields = computed(() => origin.value === 'ssh' || origin.value === 'hybrid')
+const needsSSHFields = computed(() => origin.value === 'ssh' || origin.value === 'hybrid' || origin.value === 'dual')
+// "Karma" splits targets by domestic/international (each scanned once,
+// from whichever side that classification sends it to); "Her İkisi" scans
+// every target from BOTH sides at once for comparison, so the same split
+// live tables use a different label here to avoid implying a domestic/
+// international split that isn't actually happening in that mode.
+// statLabels: used on the stat tiles (which have no separate source badge,
+// so the source name needs to be in the text itself). qualifier: used next
+// to the "Yerel"/"Uzak Sunucu" badge in the live-results tables, where
+// repeating the source name would be redundant — just the extra context
+// (which geography, or which mode) goes here.
+const splitGroupLabels = computed(() =>
+  origin.value === 'dual'
+    ? {
+        statLabels: { local: 'Yerel Tarama', remote: 'Uzak Sunucu Tarama' },
+        qualifier: { local: '', remote: '' },
+      }
+    : {
+        statLabels: { local: 'Yerel (Yurt İçi)', remote: 'Uzak Sunucu (Yurt Dışı)' },
+        qualifier: { local: 'Yurt İçi', remote: 'Yurt Dışı' },
+      },
+)
 const sshHost = ref('')
 const sshPort = ref(22)
 const sshUsername = ref('')
@@ -170,7 +256,84 @@ const localPortsDone = ref(0)
 const localPortsTotal = ref(0)
 const remotePortsDone = ref(0)
 const remotePortsTotal = ref(0)
+// Proof-of-life for the SSH tunnel itself: actual bytes/sec read off its
+// stdout, reported once a second by the backend regardless of whether a
+// port was just found — scan progress can legitimately sit still between
+// finds, but this keeps moving the whole time the connection is alive.
+const remoteBytesPerSec = ref<number | null>(null)
+// Set when one half of a hybrid/dual run fails — non-fatal (the other half
+// keeps going, the job still finishes and emits "done"), but the failed
+// half's stat tiles would otherwise just sit frozen with no explanation
+// (see backend's errorEvent/runDualAudit — this is exactly the "SSH died 5
+// seconds in but the UI showed nothing for 2 minutes" bug being fixed).
+const localError = ref('')
+const remoteError = ref('')
+// liveFound only ever grows during a scan (once per open port found) and a
+// full port-range scan against a target with many open ports can push
+// thousands of entries. Two things used to make that catastrophic:
+// unshift() is O(n) per call (shifts the whole array every time), and the
+// hybrid split further ran a full .filter() over the whole array on every
+// single insert — together an O(n²) blowup that pegged the render thread
+// and made the whole window feel frozen, not just this table. Now: push()
+// (O(1) amortized) instead of unshift, an occasional batch trim instead of
+// trimming every push, and every derived list/table works off a capped,
+// already-reversed slice so their cost stays bounded regardless of how
+// many ports the scan actually finds. liveFoundTotal tracks the true
+// count separately, since the array itself is capped and no longer 1:1
+// with "how many ports found so far".
+const LIVE_FOUND_DISPLAY_CAP = 100
+const LIVE_FOUND_KEEP = 300
+const LIVE_FOUND_TRIM_AT = 600
 const liveFound = ref<{ ip: string; port: number; deviceName: string; source?: 'local' | 'remote' }[]>([])
+const liveFoundTotal = ref(0)
+const liveFoundDisplay = computed(() => liveFound.value.slice(-LIVE_FOUND_DISPLAY_CAP).reverse())
+
+// "Her İkisi" mode: the same (ip, port) can be reported open by BOTH
+// sides — one row per (ip, port) combination, updated in place as the
+// second side confirms it, rather than one row per raw port_open event
+// (which would show the exact same finding twice, in two separate tables).
+// dualFoundIndex maps "ip:port" -> its index in dualFound so a later event
+// for an already-seen pair updates that row instead of appending a
+// duplicate; it's a plain (non-reactive) Map used only as a lookup, not
+// rendered directly.
+type DualFoundEntry = { ip: string; port: number; deviceName: string; local: boolean; remote: boolean }
+const DUAL_FOUND_TRIM_AT = 800
+const DUAL_FOUND_KEEP = 400
+const dualFound = ref<DualFoundEntry[]>([])
+const dualFoundIndex = new Map<string, number>()
+const dualFoundDisplay = computed(() => dualFound.value.slice(-LIVE_FOUND_DISPLAY_CAP).reverse())
+
+function dualStatus(entry: DualFoundEntry): 'both' | 'local' | 'remote' {
+  if (entry.local && entry.remote) return 'both'
+  return entry.local ? 'local' : 'remote'
+}
+
+function dualStatusLabel(entry: DualFoundEntry): string {
+  const status = dualStatus(entry)
+  return status === 'both' ? 'Ortak' : status === 'local' ? 'Sadece Yerel' : 'Sadece Uzak Sunucu'
+}
+
+// Splits a dual-mode target's two port lists into the three categories the
+// final report shows as separate colored columns.
+function dualPortCategories(target: { openPortsLocal?: number[]; openPortsRemote?: number[] }): { both: number[]; local: number[]; remote: number[] } {
+  const localSet = new Set(target.openPortsLocal ?? [])
+  const remoteSet = new Set(target.openPortsRemote ?? [])
+  const both: number[] = []
+  const local: number[] = []
+  const remote: number[] = []
+  for (const port of localSet) {
+    if (remoteSet.has(port)) both.push(port)
+    else local.push(port)
+  }
+  for (const port of remoteSet) {
+    if (!localSet.has(port)) remote.push(port)
+  }
+  both.sort((a, b) => a - b)
+  local.sort((a, b) => a - b)
+  remote.sort((a, b) => a - b)
+  return { both, local, remote }
+}
+
 const result = ref<BulkPortAuditResult | null>(null)
 const expandedGroups = ref<Set<string>>(new Set())
 
@@ -226,6 +389,32 @@ function sourceLabel(source: 'local' | 'remote' | undefined): string {
   return source === 'remote' ? 'Uzak Sunucu' : 'Yerel'
 }
 
+// Karma modda her bulunan port kendi kaynağını (source) taşır. Yerel/SSH
+// modunda backend source göndermez (tek bir yoldan taranıyor zaten) — bu
+// durumda kaynak, seçili tarama kaynağından çıkarılır, tablo her zaman
+// tutarlı bir "Kaynak" sütunu gösterebilsin diye.
+function liveSource(f: { source?: 'local' | 'remote' }): 'local' | 'remote' {
+  return f.source ?? (origin.value === 'ssh' ? 'remote' : 'local')
+}
+
+// Karma modda yerel ve uzak sunucu tamamen farklı hedef gruplarını (yurt
+// içi / yurt dışı) tarıyor — tek bir listede karışık göstermek yerine iki
+// ayrı tabloya bölünüyor, "hangi port nereden bulundu" sorusu bir Kaynak
+// sütununa bakmadan, doğrudan hangi tabloda olduğuna bakarak cevaplanabilsin.
+// liveFoundDisplay is already capped (see its definition) — filtering that
+// instead of the raw liveFound keeps this bounded too.
+const localLiveFound = computed(() => liveFoundDisplay.value.filter((f) => liveSource(f) === 'local'))
+const remoteLiveFound = computed(() => liveFoundDisplay.value.filter((f) => liveSource(f) === 'remote'))
+
+// Final rapordaki hedefler source alanı taşımaz (sadece canlı port_open
+// olayları taşır) ama karma modda isDomestic zaten source ile birebir
+// örtüşür (yurt içi -> yerel, yurt dışı -> uzak sunucu); yerel/SSH modunda
+// da tüm hedefler zaten tek bir yoldan tarandığı için origin'e bakmak yeterli.
+function targetSource(target: { isDomestic: boolean }): 'local' | 'remote' {
+  if (origin.value === 'hybrid') return target.isDomestic ? 'local' : 'remote'
+  return origin.value === 'ssh' ? 'remote' : 'local'
+}
+
 async function runCalibration() {
   const cleanDevices = buildCleanDevices()
   if (!cleanDevices.length) return
@@ -248,6 +437,12 @@ async function runCalibration() {
         // fazının test ettiği bir "hız" yok, o yüzden listeye eklenmiyor.
         if (phase === 'ramp' || phase === 'refine') {
           calibrationSteps.value.push({ ip, phase, step, rate, degraded })
+          // Only the last 30 are ever displayed — same batch-trim approach
+          // as liveFound, so a calibration run against many targets can't
+          // grow this unbounded either.
+          if (calibrationSteps.value.length > 200) {
+            calibrationSteps.value = calibrationSteps.value.slice(-100)
+          }
         }
       },
       onDone: (summary) => {
@@ -280,11 +475,38 @@ function cancelCalibration() {
 
 // Fills the Gelişmiş Ayarlar fields with the calibration's recommendation —
 // nothing is locked, the user can still edit any of these afterwards.
+// Kalibrasyonun bulduğu değer, o hedefler için ölçülmüş gerçek GÜVENLİ
+// TAVAN — yani "Hızlı" tam olarak bu. Optimum/Yavaş, aynı ölçümün daha
+// temkinli kesirleri: hız düşürülür, yanıt bekleme süresi de orantılı
+// olarak uzatılır (düşük hızda zaten daha bol zaman var, kısa timeout'ta
+// ısrar etmenin bir faydası yok).
+const presetsFromCalibration = ref(false)
 function applyCalibrationToSettings() {
   if (!calibrationSummary.value) return
-  dialTimeoutDomesticMs.value = calibrationSummary.value.recommendedDialTimeoutDomesticMs
-  dialTimeoutInternationalMs.value = calibrationSummary.value.recommendedDialTimeoutInternationalMs
-  targetRateLimit.value = Math.round(calibrationSummary.value.recommendedTargetRateLimit * 10) / 10
+  const c = calibrationSummary.value
+
+  ratePresets.value = {
+    fast: {
+      label: 'Hızlı',
+      rate: roundRate(c.recommendedTargetRateLimit),
+      domesticMs: c.recommendedDialTimeoutDomesticMs,
+      intlMs: c.recommendedDialTimeoutInternationalMs,
+    },
+    optimum: {
+      label: 'Optimum',
+      rate: roundRate(c.recommendedTargetRateLimit * 0.6),
+      domesticMs: Math.round(c.recommendedDialTimeoutDomesticMs * 1.3),
+      intlMs: Math.round(c.recommendedDialTimeoutInternationalMs * 1.3),
+    },
+    slow: {
+      label: 'Yavaş',
+      rate: roundRate(c.recommendedTargetRateLimit * 0.3),
+      domesticMs: Math.round(c.recommendedDialTimeoutDomesticMs * 1.6),
+      intlMs: Math.round(c.recommendedDialTimeoutInternationalMs * 1.6),
+    },
+  }
+  presetsFromCalibration.value = true
+  applyRatePreset('fast')
   showAdvanced.value = true
 }
 
@@ -338,6 +560,12 @@ function formatSeconds(totalSeconds: number): string {
   return `${hours} sa ${minutes % 60} dk`
 }
 
+function formatBytesPerSec(bytesPerSec: number): string {
+  if (bytesPerSec < 1024) return `${bytesPerSec} B/sn`
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(1)} KB/sn`
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/sn`
+}
+
 // Geçen süre ve kalan süre tahmini, taramanın başındaki tek seferlik
 // (statik) tahminden farklı olarak sürekli güncellenir — her saniye ve her
 // yeni ilerleme bilgisiyle, o ana kadar GERÇEKTE gözlenen hıza (portsDone ÷
@@ -381,16 +609,32 @@ function estimateRemainingSeconds(done: number, total: number): number | null {
 
 const dynamicRemainingSeconds = computed<number | null>(() => estimateRemainingSeconds(portsDone.value, portsTotal.value))
 
-// Karma modda yerel ve uzak sunucu birbirinden bağımsız hızlarda ilerler;
-// işin tamamı ikisi de bitince biter, o yüzden toplam kalan süre ikisinin
-// kendi tahmini arasındaki DAHA BÜYÜK olanı — daha yavaş olan taraf işi
-// bitirene kadar iş bitmiş sayılmaz.
-const hybridRemainingSeconds = computed<number | null>(() => {
-  const localRemaining = localPortsTotal.value > 0 ? estimateRemainingSeconds(localPortsDone.value, localPortsTotal.value) : null
-  const remoteRemaining = remotePortsTotal.value > 0 ? estimateRemainingSeconds(remotePortsDone.value, remotePortsTotal.value) : null
-  if (localRemaining === null && remoteRemaining === null) return null
-  return Math.max(localRemaining ?? 0, remoteRemaining ?? 0)
-})
+const localRemainingSeconds = computed<number | null>(() =>
+  localPortsTotal.value > 0 ? estimateRemainingSeconds(localPortsDone.value, localPortsTotal.value) : null,
+)
+const remoteRemainingSeconds = computed<number | null>(() =>
+  remotePortsTotal.value > 0 ? estimateRemainingSeconds(remotePortsDone.value, remotePortsTotal.value) : null,
+)
+
+// Yerel ve uzak sunucu aynı anda başlasa da bağımsız hızlarda ilerlediği
+// için biri diğerinden çok önce bitebilir — bu durumda o tarafın "geçen
+// süre" sayacı kendi bittiği anda donar (elapsedSeconds'ı izlemeye devam
+// etmez), böylece "5 dk sürdü" gibi anlamlı, sabit bir değer kalır, hâlâ
+// çalışan tarafla birlikte artmaya devam etmez. Aynı zamanda ikisinin de
+// job başlangıcından itibaren gerçekten aynı anda saymaya başladığını
+// görsel olarak kanıtlar.
+const localElapsedFrozenAt = ref<number | null>(null)
+const remoteElapsedFrozenAt = ref<number | null>(null)
+const localElapsedSeconds = computed(() => localElapsedFrozenAt.value ?? elapsedSeconds.value)
+const remoteElapsedSeconds = computed(() => remoteElapsedFrozenAt.value ?? elapsedSeconds.value)
+
+// Yerelin kendi "canlı" göstergesi — SSH tarafının bayt/sn'sine karşılık
+// gelen bir ölçü yok (doğrudan bu süreçten dial atılıyor, okunacak bir
+// SSH borusu yok), bunun yerine saniyedeki gerçek port denemesi say
+// gösteriliyor: aynı "bağlantı gerçekten hareket ediyor mu" sorusunun
+// yerel karşılığı.
+const localRatePerSec = ref<number | null>(null)
+let previousLocalPortsDone = 0
 
 async function start() {
   if (running.value || !hasAnyIP.value) return
@@ -401,7 +645,17 @@ async function start() {
   localPortsTotal.value = 0
   remotePortsDone.value = 0
   remotePortsTotal.value = 0
+  remoteBytesPerSec.value = null
+  localError.value = ''
+  remoteError.value = ''
+  localElapsedFrozenAt.value = null
+  remoteElapsedFrozenAt.value = null
+  localRatePerSec.value = null
+  previousLocalPortsDone = 0
   liveFound.value = []
+  liveFoundTotal.value = 0
+  dualFound.value = []
+  dualFoundIndex.clear()
   result.value = null
   running.value = true
   startTicker()
@@ -420,18 +674,54 @@ async function start() {
       },
       onProgress: (done, total, source) => {
         if (source === 'local') {
+          localRatePerSec.value = Math.max(0, done - previousLocalPortsDone)
+          previousLocalPortsDone = done
           localPortsDone.value = done
           localPortsTotal.value = total
+          if (done >= total && total > 0 && localElapsedFrozenAt.value === null) {
+            localElapsedFrozenAt.value = elapsedSeconds.value
+          }
         } else if (source === 'remote') {
           remotePortsDone.value = done
           remotePortsTotal.value = total
+          if (done >= total && total > 0 && remoteElapsedFrozenAt.value === null) {
+            remoteElapsedFrozenAt.value = elapsedSeconds.value
+          }
         } else {
           portsDone.value = done
           portsTotal.value = total
         }
       },
       onPortOpen: (ip, port, deviceName, source) => {
-        liveFound.value.unshift({ ip, port, deviceName, source })
+        liveFoundTotal.value++
+        liveFound.value.push({ ip, port, deviceName, source })
+        // Trim in batches rather than every push — keeps the common case
+        // O(1) instead of paying an O(n) shift/slice on every single port
+        // found.
+        if (liveFound.value.length > LIVE_FOUND_TRIM_AT) {
+          liveFound.value = liveFound.value.slice(-LIVE_FOUND_KEEP)
+        }
+
+        if (origin.value === 'dual') {
+          const key = `${ip}:${port}`
+          const existingIndex = dualFoundIndex.get(key)
+          if (existingIndex !== undefined) {
+            const entry = dualFound.value[existingIndex]
+            if (source === 'remote') entry.remote = true
+            else entry.local = true
+          } else {
+            dualFound.value.push({ ip, port, deviceName, local: source !== 'remote', remote: source === 'remote' })
+            dualFoundIndex.set(key, dualFound.value.length - 1)
+          }
+          if (dualFound.value.length > DUAL_FOUND_TRIM_AT) {
+            dualFound.value = dualFound.value.slice(-DUAL_FOUND_KEEP)
+            dualFoundIndex.clear()
+            dualFound.value.forEach((entry, i) => dualFoundIndex.set(`${entry.ip}:${entry.port}`, i))
+          }
+        }
+      },
+      onThroughput: (bytesPerSec) => {
+        remoteBytesPerSec.value = bytesPerSec
       },
       onDone: (auditResult) => {
         result.value = auditResult
@@ -442,10 +732,16 @@ async function start() {
         running.value = false
         stopTicker()
       },
-      onError: (message) => {
-        error.value = message
-        running.value = false
-        stopTicker()
+      onError: (message, source) => {
+        if (source === 'local') {
+          localError.value = message
+        } else if (source === 'remote') {
+          remoteError.value = message
+        } else {
+          error.value = message
+          running.value = false
+          stopTicker()
+        }
       },
     })
   } catch (err) {
@@ -510,8 +806,10 @@ function exportCSV() {
       <h2>Toplu Port Denetimi</h2>
     </div>
 
-    <section class="audit-devices">
-      <h3 class="whois-section-title">Cihazlar</h3>
+    <div class="audit-grid">
+    <div class="audit-config-col">
+    <details class="audit-collapsible audit-devices" open>
+      <summary>Cihazlar ({{ devices.length }})</summary>
       <div v-for="(device, dIndex) in devices" :key="dIndex" class="audit-device-card">
         <div class="field-row">
           <label class="field compact">
@@ -531,12 +829,28 @@ function exportCSV() {
           </button>
         </div>
 
-        <div v-for="(_, ipIndex) in device.ip_addresses" :key="ipIndex" class="field-with-action audit-ip-row">
+        <div
+          v-for="(_, ipIndex) in device.ip_addresses.slice(0, visibleIPCount(dIndex, device.ip_addresses.length))"
+          :key="ipIndex"
+          class="field-with-action audit-ip-row"
+        >
           <input v-model="device.ip_addresses[ipIndex]" autocomplete="off" placeholder="88.225.227.23" />
           <button type="button" class="icon-button" :disabled="device.ip_addresses.length === 1" @click="removeIP(dIndex, ipIndex)">
             <Trash2 :size="14" />
           </button>
         </div>
+
+        <button
+          v-if="device.ip_addresses.length > IP_LIST_COLLAPSE_THRESHOLD"
+          type="button"
+          class="text-button"
+          @click="toggleIPList(dIndex)"
+        >
+          <ChevronUp v-if="expandedIPLists.has(dIndex)" :size="14" />
+          <ChevronDown v-else :size="14" />
+          <span>{{ expandedIPLists.has(dIndex) ? 'IP Listesini Gizle' : `Tümünü Göster (${device.ip_addresses.length} IP)` }}</span>
+        </button>
+
         <button type="button" class="text-button" @click="addIP(dIndex)">
           <Plus :size="14" />
           <span>IP Ekle</span>
@@ -547,7 +861,7 @@ function exportCSV() {
         <Plus :size="16" />
         <span>Cihaz Ekle</span>
       </button>
-    </section>
+    </details>
 
     <details class="audit-collapsible audit-json-import">
       <summary>JSON'dan İçe Aktar (opsiyonel)</summary>
@@ -563,7 +877,7 @@ function exportCSV() {
       <summary>Sınırları Tespit Et (opsiyonel)</summary>
       <p class="mail-receiver-status-note">
         Taramadan önce her hedefe gerçek ölçüm denemeleri yapılır — gerçek gecikmeye (RTT) göre güvenli bir port yanıt bekleme süresi, ve hedef kademeli olarak zorlanarak güvenli bir azami hız önerilir. <strong>Bu, normal taramadan daha görünür/agresif bir test trafiğidir</strong> ve hedef başına birkaç on saniye sürebilir.
-        <template v-if="origin === 'ssh' || origin === 'hybrid'">
+        <template v-if="origin === 'ssh' || origin === 'hybrid' || origin === 'dual'">
           Yurt dışı hedefler, gerçek tarama hangi yoldan geçecekse (yukarıdaki SSH sunucusu üzerinden) o yoldan ölçülür — bu sayede önerilen hız, yerelden değil gerçek bağlantı noktasından gözlenen gecikmeye göre belirlenir.
         </template>
       </p>
@@ -635,8 +949,23 @@ function exportCSV() {
           <input v-model.number="targetRateLimit" type="number" min="0.1" step="0.5" :disabled="running" />
         </label>
       </div>
+      <div class="segmented-control audit-rate-presets">
+        <button
+          v-for="key in ratePresetOrder"
+          :key="key"
+          type="button"
+          class="segmented-option"
+          :class="{ active: activeRatePreset === key }"
+          :disabled="running"
+          @click="applyRatePreset(key)"
+        >
+          {{ ratePresets[key].label }}
+        </button>
+      </div>
+      <span class="audit-preset-source">{{ presetsFromCalibration ? 'Sınırları Tespit Et sonucuna göre hesaplandı' : 'Varsayılan değerler' }}</span>
       <p class="mail-receiver-status-note">
         Her hedef IP kendi hızında, birbirinden bağımsız ve aynı anda taranır — düşük bir hız (ör. 2-5) her hedefin görünürdeki tarama izini düşük tutar, hedef sayısı arttıkça toplam hız da artar. Tahmini süre: <strong>{{ estimatedDuration }}</strong> ({{ estimatedPortCount }} port/hedef).
+        Ön ayarlar hem hızı hem port yanıt bekleme sürelerini (aşağıdaki Gelişmiş Ayarlar) birlikte ayarlar — buradan seçtikten sonra istersen o ayarları elle de ince ayar yapabilirsin, değişiklik anında yansır.
       </p>
       <label v-if="portMode === 'custom'" class="field">
         <span>Portlar</span>
@@ -647,21 +976,31 @@ function exportCSV() {
         Tüm portlar seçildi — güvenli (düşük) bir hızla bu gerçekten saatler sürer, bu port taraması tespit sistemlerinden kaçınmanın doğal bedelidir. Hızlı ama daha görünür bir tarama istiyorsan hızı artırabilirsin.
       </p>
 
-      <div class="field-row">
-        <label class="field">
-          <span>Tarama Kaynağı</span>
-          <select v-model="origin" :disabled="running">
-            <option value="local">Yerel (bu bilgisayardan)</option>
-            <option value="ssh">Uzak Sunucu (SSH)</option>
-            <option value="hybrid">Karma (Yurt İçi Yerel + Yurt Dışı Uzak Sunucu)</option>
-          </select>
-        </label>
+      <div class="field">
+        <span>Tarama Kaynağı</span>
+        <div class="segmented-control audit-origin-presets">
+          <button type="button" class="segmented-option" :class="{ active: origin === 'local' }" :disabled="running" @click="origin = 'local'">
+            Yerel
+          </button>
+          <button type="button" class="segmented-option" :class="{ active: origin === 'ssh' }" :disabled="running" @click="origin = 'ssh'">
+            Uzak Sunucu (SSH)
+          </button>
+          <button type="button" class="segmented-option" :class="{ active: origin === 'hybrid' }" :disabled="running" @click="origin = 'hybrid'">
+            Karma (Yurt İçi + Yurt Dışı)
+          </button>
+          <button type="button" class="segmented-option" :class="{ active: origin === 'dual' }" :disabled="running" @click="origin = 'dual'">
+            Her İkisi (Karşılaştır)
+          </button>
+        </div>
       </div>
       <p v-if="origin === 'hybrid'" class="mail-receiver-status-note">
         Yurt içi (Türkiye) olarak tespit edilen hedefler bu bilgisayardan, yurt dışı hedefler ise aşağıdaki SSH sunucusundan — ikisi aynı anda, birbirinden bağımsız hızlarında taranır.
       </p>
+      <p v-if="origin === 'dual'" class="mail-receiver-status-note">
+        Yurt içi/yurt dışı ayrımı yapılmaz — <strong>her hedef hem bu bilgisayardan hem aşağıdaki SSH sunucusundan aynı anda taranır</strong>, aynı portun iki farklı konumdan açık görünüp görünmediğini karşılaştırabilesin diye (ör. bir güvenlik duvarı kuralının konuma göre farklı davranıp davranmadığını görmek için).
+      </p>
 
-      <template v-if="origin === 'ssh' || origin === 'hybrid'">
+      <template v-if="origin === 'ssh' || origin === 'hybrid' || origin === 'dual'">
         <div class="field-row">
           <label class="field">
             <span>Kayıtlı Bağlantılar</span>
@@ -775,29 +1114,97 @@ function exportCSV() {
         <span>İptal</span>
       </button>
     </form>
+    </div>
 
+    <div class="audit-results-col">
     <p v-if="error" class="inline-error">{{ error }}</p>
 
-    <div v-if="origin === 'hybrid' && (running || localPortsTotal || remotePortsTotal)" class="ids-stats-row">
-      <div class="stat-tile">
-        <div class="stat-num">{{ localPortsDone }} / {{ localPortsTotal }}</div>
-        <div class="stat-label">Yerel (Yurt İçi)</div>
+    <div v-if="origin === 'hybrid' || origin === 'dual'" class="audit-throughput-row">
+      <div
+        v-if="localError || running || localRatePerSec !== null"
+        class="audit-throughput-indicator"
+        :class="{ live: !localError && localRatePerSec !== null && localRatePerSec > 0, connecting: !localError && localRatePerSec === null, failed: !!localError }"
+      >
+        <span class="audit-throughput-dot"></span>
+        <span v-if="localError">
+          {{ splitGroupLabels.statLabels.local }} — <strong>Hata: {{ localError }}</strong>
+        </span>
+        <span v-else-if="localRatePerSec === null">
+          {{ splitGroupLabels.statLabels.local }} — <strong>Başlatılıyor...</strong>
+        </span>
+        <span v-else>
+          {{ splitGroupLabels.statLabels.local }} {{ localRatePerSec > 0 ? 'Taranıyor' : 'Bekliyor' }}
+          <strong>— {{ localRatePerSec }} port/sn</strong>
+        </span>
       </div>
-      <div class="stat-tile">
-        <div class="stat-num">{{ remotePortsDone }} / {{ remotePortsTotal }}</div>
-        <div class="stat-label">Uzak Sunucu (Yurt Dışı)</div>
+      <div
+        v-if="remoteError || running || remoteBytesPerSec !== null"
+        class="audit-throughput-indicator"
+        :class="{ live: !remoteError && remoteBytesPerSec !== null && remoteBytesPerSec > 0, connecting: !remoteError && remoteBytesPerSec === null, failed: !!remoteError }"
+      >
+        <span class="audit-throughput-dot"></span>
+        <span v-if="remoteError">
+          {{ splitGroupLabels.statLabels.remote }} — <strong>Hata: {{ remoteError }}</strong>
+        </span>
+        <span v-else-if="remoteBytesPerSec === null">
+          {{ splitGroupLabels.statLabels.remote }} — <strong>SSH Bağlanıyor / Ajan Kuruluyor...</strong>
+        </span>
+        <span v-else>
+          {{ splitGroupLabels.statLabels.remote }} {{ remoteBytesPerSec > 0 ? 'Veri Aktarıyor' : 'Bağlı (Boşta)' }}
+          <strong>— {{ formatBytesPerSec(remoteBytesPerSec) }}</strong>
+        </span>
       </div>
-      <div class="stat-tile">
-        <div class="stat-num">{{ liveFound.length }}</div>
-        <div class="stat-label">Bulunan Açık Port</div>
+    </div>
+
+    <div
+      v-if="origin === 'ssh' && (running || remoteBytesPerSec !== null)"
+      class="audit-throughput-indicator"
+      :class="{ live: remoteBytesPerSec !== null && remoteBytesPerSec > 0, connecting: remoteBytesPerSec === null }"
+    >
+      <span class="audit-throughput-dot"></span>
+      <span v-if="remoteBytesPerSec === null">
+        Uzak Sunucu — <strong>SSH Bağlanıyor / Ajan Kuruluyor...</strong>
+      </span>
+      <span v-else>
+        Uzak Sunucu Bağlantısı {{ remoteBytesPerSec > 0 ? 'Veri Aktarıyor' : 'Bağlı (Boşta)' }}
+        <strong>— {{ formatBytesPerSec(remoteBytesPerSec) }}</strong>
+      </span>
+    </div>
+
+    <div v-if="(origin === 'hybrid' || origin === 'dual') && (running || localPortsTotal || remotePortsTotal)" class="audit-dual-stats">
+      <div class="audit-dual-stats-col">
+        <div class="stat-tile">
+          <div class="stat-num">{{ localPortsDone }} / {{ localPortsTotal }}</div>
+          <div class="stat-label">{{ splitGroupLabels.statLabels.local }}</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-num">{{ formatSeconds(localElapsedSeconds) }}</div>
+          <div class="stat-label">{{ splitGroupLabels.statLabels.local }} — Geçen Süre</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-num">{{ localRemainingSeconds !== null ? '~' + formatSeconds(localRemainingSeconds) : '—' }}</div>
+          <div class="stat-label">{{ splitGroupLabels.statLabels.local }} — Kalan Süre</div>
+        </div>
       </div>
-      <div class="stat-tile">
-        <div class="stat-num">{{ formatSeconds(elapsedSeconds) }}</div>
-        <div class="stat-label">Geçen Süre</div>
+      <div class="audit-dual-stats-col">
+        <div class="stat-tile">
+          <div class="stat-num">{{ remotePortsDone }} / {{ remotePortsTotal }}</div>
+          <div class="stat-label">{{ splitGroupLabels.statLabels.remote }}</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-num">{{ formatSeconds(remoteElapsedSeconds) }}</div>
+          <div class="stat-label">{{ splitGroupLabels.statLabels.remote }} — Geçen Süre</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-num">{{ remoteRemainingSeconds !== null ? '~' + formatSeconds(remoteRemainingSeconds) : '—' }}</div>
+          <div class="stat-label">{{ splitGroupLabels.statLabels.remote }} — Kalan Süre</div>
+        </div>
       </div>
-      <div class="stat-tile">
-        <div class="stat-num">{{ hybridRemainingSeconds !== null ? '~' + formatSeconds(hybridRemainingSeconds) : '—' }}</div>
-        <div class="stat-label">Kalan Süre (tahmini)</div>
+      <div class="audit-dual-stats-shared">
+        <div class="stat-tile">
+          <div class="stat-num">{{ liveFoundTotal }}</div>
+          <div class="stat-label">Bulunan Açık Port (Ortak Toplam)</div>
+        </div>
       </div>
     </div>
 
@@ -807,7 +1214,7 @@ function exportCSV() {
         <div class="stat-label">Taranan Port</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-num">{{ liveFound.length }}</div>
+        <div class="stat-num">{{ liveFoundTotal }}</div>
         <div class="stat-label">Bulunan Açık Port</div>
       </div>
       <div class="stat-tile">
@@ -820,14 +1227,96 @@ function exportCSV() {
       </div>
     </div>
 
-    <section v-if="liveFound.length" class="mail-receiver-mails">
-      <h3 class="whois-section-title">Canlı Bulunanlar</h3>
-      <ul class="receiver-conversation">
-        <li v-for="(f, i) in liveFound.slice(0, 50)" :key="i" class="receiver-bubble">
-          <strong>{{ f.deviceName || f.ip }}</strong> — {{ f.ip }}:{{ f.port }}
-          <span v-if="origin === 'hybrid'" class="audit-source-badge" :class="f.source">{{ sourceLabel(f.source) }}</span>
-        </li>
-      </ul>
+    <section v-if="liveFoundTotal && origin === 'hybrid'" class="mail-receiver-mails audit-live-split">
+      <h3 class="whois-section-title">Canlı Bulunanlar ({{ liveFoundTotal }})</h3>
+      <div class="audit-live-split-grid">
+        <div class="audit-live-group">
+          <h4 class="audit-live-group-title local">
+            <span class="audit-source-badge local">Yerel</span> {{ splitGroupLabels.qualifier.local }} ({{ localLiveFound.length }})
+          </h4>
+          <div class="audit-live-table-wrap">
+            <table class="audit-report-table audit-live-table">
+              <thead>
+                <tr><th>Cihaz</th><th>IP Adresi</th><th>Port</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(f, i) in localLiveFound" :key="i">
+                  <td>{{ f.deviceName || '—' }}</td>
+                  <td class="dns-mono">{{ f.ip }}</td>
+                  <td class="dns-mono">{{ f.port }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="!localLiveFound.length" class="dns-empty">Henüz yok.</p>
+          </div>
+        </div>
+
+        <div class="audit-live-group">
+          <h4 class="audit-live-group-title remote">
+            <span class="audit-source-badge remote">Uzak Sunucu</span> {{ splitGroupLabels.qualifier.remote }} ({{ remoteLiveFound.length }})
+          </h4>
+          <div class="audit-live-table-wrap">
+            <table class="audit-report-table audit-live-table">
+              <thead>
+                <tr><th>Cihaz</th><th>IP Adresi</th><th>Port</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(f, i) in remoteLiveFound" :key="i">
+                  <td>{{ f.deviceName || '—' }}</td>
+                  <td class="dns-mono">{{ f.ip }}</td>
+                  <td class="dns-mono">{{ f.port }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="!remoteLiveFound.length" class="dns-empty">Henüz yok.</p>
+          </div>
+        </div>
+      </div>
+      <p v-if="liveFoundTotal > liveFoundDisplay.length" class="receiver-address-meta">En son {{ liveFoundDisplay.length }} sonuç gösteriliyor — tam liste tarama bitince aşağıdaki raporda.</p>
+    </section>
+
+    <!-- "Her İkisi" modu: tek tablo, her (IP, port) için tek satır — hem
+         yerelde hem uzak sunucuda bulunmuşsa "Ortak" rengiyle, sadece
+         birinde bulunmuşsa o tarafın rengiyle işaretlenir. İki ayrı tablo
+         yerine tek tablo, aynı bulguyu iki kez göstermek yerine bir arada
+         karşılaştırmayı kolaylaştırır. -->
+    <section v-else-if="liveFoundTotal && origin === 'dual'" class="mail-receiver-mails">
+      <h3 class="whois-section-title">Canlı Bulunanlar ({{ dualFound.length }})</h3>
+      <div class="audit-live-table-wrap">
+        <table class="audit-report-table audit-live-table">
+          <thead>
+            <tr><th>Cihaz</th><th>IP Adresi</th><th>Port</th><th>Durum</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="(f, i) in dualFoundDisplay" :key="i">
+              <td>{{ f.deviceName || '—' }}</td>
+              <td class="dns-mono">{{ f.ip }}</td>
+              <td class="dns-mono">{{ f.port }}</td>
+              <td><span class="audit-dual-status-badge" :class="dualStatus(f)">{{ dualStatusLabel(f) }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-if="dualFound.length > dualFoundDisplay.length" class="receiver-address-meta">En son {{ dualFoundDisplay.length }} sonuç gösteriliyor — tam liste tarama bitince aşağıdaki raporda.</p>
+    </section>
+
+    <section v-else-if="liveFoundTotal" class="mail-receiver-mails">
+      <h3 class="whois-section-title">Canlı Bulunanlar ({{ liveFoundTotal }})</h3>
+      <div class="audit-live-table-wrap">
+        <table class="audit-report-table audit-live-table">
+          <thead>
+            <tr><th>Cihaz</th><th>IP Adresi</th><th>Port</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="(f, i) in liveFoundDisplay" :key="i">
+              <td>{{ f.deviceName || '—' }}</td>
+              <td class="dns-mono">{{ f.ip }}</td>
+              <td class="dns-mono">{{ f.port }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-if="liveFoundTotal > liveFoundDisplay.length" class="receiver-address-meta">En son {{ liveFoundDisplay.length }} sonuç gösteriliyor — tam liste tarama bitince aşağıdaki raporda.</p>
     </section>
 
     <section v-if="result" class="audit-report">
@@ -847,12 +1336,13 @@ function exportCSV() {
             <ChevronUp v-if="expandedGroups.has(dealer.dealerName + '|' + customer.customerName)" :size="16" />
             <ChevronDown v-else :size="16" />
           </div>
-          <table v-if="expandedGroups.has(dealer.dealerName + '|' + customer.customerName)" class="audit-report-table">
+          <table v-if="expandedGroups.has(dealer.dealerName + '|' + customer.customerName) && origin === 'dual'" class="audit-report-table">
             <thead>
               <tr>
                 <th>Cihaz</th><th>IP</th><th>Konum</th>
-                <th v-if="origin === 'hybrid'">Kaynak</th>
-                <th>Açık Portlar</th>
+                <th><span class="audit-dual-status-badge both">Ortak</span></th>
+                <th><span class="audit-dual-status-badge local">Sadece Yerel</span></th>
+                <th><span class="audit-dual-status-badge remote">Sadece Uzak Sunucu</span></th>
               </tr>
             </thead>
             <tbody>
@@ -860,8 +1350,34 @@ function exportCSV() {
                 <td>{{ target.deviceName }}</td>
                 <td class="dns-mono">{{ target.ip }}</td>
                 <td>{{ target.isDomestic ? 'Yurt İçi' : 'Yurt Dışı' }}</td>
-                <td v-if="origin === 'hybrid'">
-                  <span class="audit-source-badge" :class="target.isDomestic ? 'local' : 'remote'">{{ target.isDomestic ? 'Yerel' : 'Uzak Sunucu' }}</span>
+                <td class="dns-mono">
+                  <span v-for="p in dualPortCategories(target).both" :key="p" class="audit-port-chip both">{{ p }}</span>
+                  <span v-if="!dualPortCategories(target).both.length" class="dns-empty">—</span>
+                </td>
+                <td class="dns-mono">
+                  <span v-for="p in dualPortCategories(target).local" :key="p" class="audit-port-chip local">{{ p }}</span>
+                  <span v-if="!dualPortCategories(target).local.length" class="dns-empty">—</span>
+                </td>
+                <td class="dns-mono">
+                  <span v-for="p in dualPortCategories(target).remote" :key="p" class="audit-port-chip remote">{{ p }}</span>
+                  <span v-if="!dualPortCategories(target).remote.length" class="dns-empty">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <table v-else-if="expandedGroups.has(dealer.dealerName + '|' + customer.customerName)" class="audit-report-table">
+            <thead>
+              <tr>
+                <th>Cihaz</th><th>IP</th><th>Konum</th><th>Kaynak</th><th>Açık Portlar</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="target in customer.targets" :key="target.ip">
+                <td>{{ target.deviceName }}</td>
+                <td class="dns-mono">{{ target.ip }}</td>
+                <td>{{ target.isDomestic ? 'Yurt İçi' : 'Yurt Dışı' }}</td>
+                <td>
+                  <span class="audit-source-badge" :class="targetSource(target)">{{ sourceLabel(targetSource(target)) }}</span>
                 </td>
                 <td class="dns-mono">{{ target.openPorts.join(', ') }}</td>
               </tr>
@@ -870,5 +1386,12 @@ function exportCSV() {
         </div>
       </div>
     </section>
+
+    <div v-if="!running && !result && !liveFoundTotal" class="audit-empty-state">
+      <ScanSearch :size="28" />
+      <p>Tarama başladığında ilerleme, canlı bulunan portlar ve rapor burada görünecek.</p>
+    </div>
+    </div>
+    </div>
   </section>
 </template>

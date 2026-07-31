@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -22,6 +24,51 @@ import (
 )
 
 const sshDialTimeout = 10 * time.Second
+
+// countingReader wraps an io.Reader and atomically tracks total bytes read
+// through it — used by startThroughputReporter to measure real SSH
+// throughput, rather than only the scan's own port-count progress (which
+// can legitimately sit still between finds even while the underlying
+// connection is fully alive and moving data).
+type countingReader struct {
+	r     io.Reader
+	total int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		atomic.AddInt64(&c.total, int64(n))
+	}
+	return n, err
+}
+
+// startThroughputReporter emits one "throughput" event per second — bytes
+// read off the SSH session's stdout since the previous tick — until ctx is
+// done or the returned stop func is called. This is the number that proves
+// to the user the SSH tunnel itself is alive and actively transferring
+// data, independent of scan progress.
+func startThroughputReporter(ctx context.Context, counter *countingReader, events chan<- BulkAuditEvent) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		var last int64
+		for {
+			select {
+			case <-ticker.C:
+				current := atomic.LoadInt64(&counter.total)
+				events <- BulkAuditEvent{Type: "throughput", BytesPerSec: current - last, Source: "remote"}
+				last = current
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() { close(done) }
+}
 
 // remoteScriptLine is one JSON line the generated bash script prints to its
 // own stdout — the exact same "port_open"/"progress" shape runLocalAudit's
@@ -48,7 +95,7 @@ type remoteScriptLine struct {
 // runs and translated into the same BulkAuditEvent shape, so the frontend
 // can't tell (and doesn't need to know) which origin actually produced them.
 func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) error {
-	openPorts, stopped, err := s.runRemoteSSHAuditCore(ctx, req, targets, ports, events)
+	openPorts, stopped, err := s.runRemoteSSHAuditCore(ctx, req, targets, ports, events, nil)
 	if err != nil {
 		return err
 	}
@@ -61,10 +108,17 @@ func (s *BulkPortAuditService) runRemoteSSHAudit(ctx context.Context, req BulkPo
 }
 
 // remoteAgentPath is where the embedded scan agent (agentbin.LinuxAMD64) is
-// deployed on the SSH server — a dotfile in /tmp so it doesn't clutter the
-// user's home directory and survives for the lifetime of the VM (reused
-// across jobs, not re-uploaded every time — see ensureRemoteAgent).
-const remoteAgentPath = "/tmp/.bulkaudit-agent"
+// deployed on the SSH server. Deliberately NOT under /tmp — on many distros
+// (Ubuntu's systemd-tmpfiles among them) that directory is wiped on reboot
+// or on a schedule, which would silently undo the deployment on a server
+// whose only real job is running this agent. ~/.local/bin is the standard
+// XDG location for a user-installed binary: it survives reboots like any
+// other file, and — unlike /opt or /usr/local — never needs root/sudo to
+// write to, since it's just a normal file under the SSH user's own home
+// directory. ensureRemoteAgent creates it (mkdir -p) if it doesn't exist
+// yet; after that, redeployment only happens when the embedded binary's
+// hash actually changes (see ensureRemoteAgent), not on every job.
+const remoteAgentPath = "$HOME/.local/bin/bulkaudit-agent"
 
 // runRemoteSSHAuditCore does the actual SSH connect/run/parse work without
 // owning the "done"/"stopped" lifecycle events — runRemoteSSHAudit (a plain
@@ -81,7 +135,20 @@ const remoteAgentPath = "/tmp/.bulkaudit-agent"
 // deploying the agent fails for any reason (wrong architecture, no write
 // access to /tmp, ...) this transparently falls back to the portable bash
 // script instead of failing the whole job.
-func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) (openPorts map[string][]int, stopped bool, err error) {
+//
+// ready, if non-nil, is closed the moment the remote job is actually
+// dispatched (SSH connected, agent/script started, job written) — see
+// runDualAudit/runHybridAudit, which hold off starting the LOCAL half
+// until this fires. Without that, both halves launching in the same
+// instant means the local scan's own burst of concurrent outbound
+// connections (which can be in the hundreds/thousands right from the
+// start on a "Full Ports" run) competes with the SSH handshake for this
+// machine's own network stack — on a loaded/consumer machine that can
+// genuinely starve the SSH connection for as long as the local scan is
+// hammering the network, which looks exactly like "it waits for local to
+// finish before starting SSH" even though nothing in the code actually
+// serializes them.
+func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent, ready chan<- struct{}) (openPorts map[string][]int, stopped bool, err error) {
 	client, err := dialSSHClient(req)
 	if err != nil {
 		return nil, false, err
@@ -89,9 +156,9 @@ func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req Bu
 	defer client.Close()
 
 	if agentErr := ensureRemoteAgent(client); agentErr == nil {
-		return runRemoteSSHAuditCoreAgent(ctx, client, req, targets, ports, events)
+		return runRemoteSSHAuditCoreAgent(ctx, client, req, targets, ports, events, ready)
 	}
-	return runRemoteSSHAuditCoreBash(ctx, client, req, targets, ports, events)
+	return runRemoteSSHAuditCoreBash(ctx, client, req, targets, ports, events, ready)
 }
 
 // ensureRemoteAgent uploads agentbin.LinuxAMD64 to remoteAgentPath if it
@@ -106,7 +173,7 @@ func ensureRemoteAgent(client *ssh.Client) error {
 	if err != nil {
 		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
-	existingHash, _ := checkSession.CombinedOutput(fmt.Sprintf("sha256sum %s 2>/dev/null | cut -d' ' -f1", remoteAgentPath))
+	existingHash, _ := checkSession.CombinedOutput(fmt.Sprintf(`sha256sum "%s" 2>/dev/null | cut -d' ' -f1`, remoteAgentPath))
 	checkSession.Close()
 	if strings.TrimSpace(string(existingHash)) == wantHash {
 		return nil
@@ -122,7 +189,11 @@ func ensureRemoteAgent(client *ssh.Client) error {
 	if err != nil {
 		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
-	if err := uploadSession.Start(fmt.Sprintf("cat > %s && chmod +x %s", remoteAgentPath, remoteAgentPath)); err != nil {
+	// mkdir -p first — ~/.local/bin isn't guaranteed to already exist (it's
+	// only conventional, not universal), and this is the one-time setup
+	// that makes it a real, permanent install rather than a throwaway file.
+	installCmd := fmt.Sprintf(`mkdir -p "$(dirname "%s")" && cat > "%s" && chmod +x "%s"`, remoteAgentPath, remoteAgentPath, remoteAgentPath)
+	if err := uploadSession.Start(installCmd); err != nil {
 		return subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
 	}
 	if _, err := stdin.Write(agentbin.LinuxAMD64); err != nil {
@@ -159,7 +230,7 @@ type agentJobSpec struct {
 // shape (type/ip/port/device/portsDone/portsTotal) the bash script already
 // used, decoded with the same remoteScriptLine type, so the aggregation
 // logic below is identical to runRemoteSSHAuditCoreBash's.
-func runRemoteSSHAuditCoreAgent(ctx context.Context, client *ssh.Client, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) (openPorts map[string][]int, stopped bool, err error) {
+func runRemoteSSHAuditCoreAgent(ctx context.Context, client *ssh.Client, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent, ready chan<- struct{}) (openPorts map[string][]int, stopped bool, err error) {
 	session, err := client.NewSession()
 	if err != nil {
 		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
@@ -227,6 +298,12 @@ func runRemoteSSHAuditCoreAgent(ctx context.Context, client *ssh.Client, req Bul
 		_, _ = stdin.Write(jobBytes)
 		_ = stdin.Close()
 	}()
+	// SSH connect + agent exec + job dispatch is done — safe for the local
+	// half (if any) to start now without the two competing over this
+	// machine's own network stack during SSH's initial handshake.
+	if ready != nil {
+		close(ready)
+	}
 
 	stopped = false
 	go func() {
@@ -240,7 +317,11 @@ func runRemoteSSHAuditCoreAgent(ctx context.Context, client *ssh.Client, req Bul
 	portsDoneByIP := make(map[string]int)
 	var mu sync.Mutex
 
-	scanner := bufio.NewScanner(stdout)
+	counted := &countingReader{r: stdout}
+	stopThroughput := startThroughputReporter(ctx, counted, events)
+	defer stopThroughput()
+
+	scanner := bufio.NewScanner(counted)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -278,7 +359,7 @@ func runRemoteSSHAuditCoreAgent(ctx context.Context, client *ssh.Client, req Bul
 // SSH server (or one where deploying the agent binary otherwise failed):
 // no compiled binary, just bash's own "/dev/tcp/host/port" pseudo-device,
 // present on virtually every Linux box's bash.
-func runRemoteSSHAuditCoreBash(ctx context.Context, client *ssh.Client, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) (openPorts map[string][]int, stopped bool, err error) {
+func runRemoteSSHAuditCoreBash(ctx context.Context, client *ssh.Client, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent, ready chan<- struct{}) (openPorts map[string][]int, stopped bool, err error) {
 	session, err := client.NewSession()
 	if err != nil {
 		return nil, false, subnet.CodeError{Code: "SSH_CONNECT_FAILED", Err: err}
@@ -345,6 +426,9 @@ func runRemoteSSHAuditCoreBash(ctx context.Context, client *ssh.Client, req Bulk
 		_, _ = stdin.Write([]byte(script))
 		_ = stdin.Close()
 	}()
+	if ready != nil {
+		close(ready)
+	}
 
 	// A cancelled context (client closed the stream) signals the remote
 	// script to stop the same way Ctrl-C would, rather than leaving it
@@ -361,7 +445,11 @@ func runRemoteSSHAuditCoreBash(ctx context.Context, client *ssh.Client, req Bulk
 	portsDoneByIP := make(map[string]int)
 	var mu sync.Mutex
 
-	scanner := bufio.NewScanner(stdout)
+	counted := &countingReader{r: stdout}
+	stopThroughput := startThroughputReporter(ctx, counted, events)
+	defer stopThroughput()
+
+	scanner := bufio.NewScanner(counted)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

@@ -143,10 +143,10 @@ func (s *BulkPortAuditService) CreateCalibrationJob(ctx context.Context, req Bul
 		return "", 0, subnet.CodeError{Code: "TOO_MANY_TARGETS", Err: errors.New("too many target IP addresses")}
 	}
 
-	if req.Origin != "local" && req.Origin != "ssh" && req.Origin != "hybrid" {
-		return "", 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\", \"ssh\", or \"hybrid\"")}
+	if req.Origin != "local" && req.Origin != "ssh" && req.Origin != "hybrid" && req.Origin != "dual" {
+		return "", 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\", \"ssh\", \"hybrid\", or \"dual\"")}
 	}
-	if req.Origin == "ssh" || req.Origin == "hybrid" {
+	if req.Origin == "ssh" || req.Origin == "hybrid" || req.Origin == "dual" {
 		if err := s.resolveSSHProfile(ctx, &req); err != nil {
 			return "", 0, err
 		}
@@ -196,14 +196,30 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 
 	events <- CalibrationEvent{Type: "started", TargetCount: len(targets)}
 
-	remoteInternational := (req.Origin == "ssh" || req.Origin == "hybrid")
+	// useRemoteFor mirrors exactly which targets the real scan would route
+	// through the SSH server for this origin, so calibration measures each
+	// target over the same path it will actually be scanned on: "ssh"
+	// sends every target over SSH regardless of isDomestic (a target's
+	// classification only picks a timeout profile there, it never keeps a
+	// target local); "hybrid" and "dual" both send only its international
+	// targets remotely — "dual" additionally scans every target locally
+	// too, but calibration only measures one path per target, so the
+	// international/domestic split is used as a reasonable stand-in there.
+	useRemoteFor := func(t auditTarget) bool {
+		switch req.Origin {
+		case "ssh":
+			return true
+		case "hybrid", "dual":
+			return !t.isDomestic
+		default:
+			return false
+		}
+	}
 	needsSSH := false
-	if remoteInternational {
-		for _, t := range targets {
-			if !t.isDomestic {
-				needsSSH = true
-				break
-			}
+	for _, t := range targets {
+		if useRemoteFor(t) {
+			needsSSH = true
+			break
 		}
 	}
 
@@ -234,7 +250,7 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 			defer cancel()
 
 			probe := calibrationProbeFunc(localCalibrationProbe)
-			if remoteInternational && !target.isDomestic {
+			if useRemoteFor(target) {
 				prober, err := newRemoteCalibrationProber(sshClient)
 				if err != nil {
 					// The real scan would also fail to reach this target

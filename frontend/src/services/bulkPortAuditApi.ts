@@ -126,9 +126,11 @@ export type AuditStreamHandlers = {
   onStarted?: (portsTotal?: number) => void
   onProgress?: (portsDone: number, portsTotal: number, source?: 'local' | 'remote') => void
   onPortOpen?: (ip: string, port: number, deviceName: string, source?: 'local' | 'remote') => void
+  onThroughput?: (bytesPerSec: number, source?: 'local' | 'remote') => void
   onDone?: (result: import('../types/bulkPortAudit').BulkPortAuditResult) => void
   onStopped?: (message?: string) => void
-  onError?: (message: string) => void
+  /** source present = a non-fatal, one-side-only failure (see BulkAuditEvent's "error" variant) — the stream stays open and the job keeps going. */
+  onError?: (message: string, source?: 'local' | 'remote') => void
 }
 
 // streamAuditJob is the same EventSource pattern as packetCaptureApi.ts's
@@ -146,6 +148,8 @@ export function streamAuditJob(jobId: string, handlers: AuditStreamHandlers): ()
       handlers.onProgress?.(event.portsDone, event.portsTotal, event.source)
     } else if (event.type === 'port_open') {
       handlers.onPortOpen?.(event.ip, event.port, event.deviceName, event.source)
+    } else if (event.type === 'throughput') {
+      handlers.onThroughput?.(event.bytesPerSec, event.source)
     } else if (event.type === 'done') {
       handlers.onDone?.(event.result)
       source.close()
@@ -153,8 +157,12 @@ export function streamAuditJob(jobId: string, handlers: AuditStreamHandlers): ()
       handlers.onStopped?.(event.message)
       source.close()
     } else if (event.type === 'error') {
-      handlers.onError?.(event.message)
-      source.close()
+      handlers.onError?.(event.message, event.source)
+      // A source-tagged error is just one half of a hybrid/dual run
+      // failing — the job keeps running and will still emit "done", so
+      // the stream must stay open for it. Only a source-less error ends
+      // the whole run.
+      if (!event.source) source.close()
     }
   }
 

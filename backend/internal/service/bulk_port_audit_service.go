@@ -177,7 +177,7 @@ type BulkPortAuditRequest struct {
 	// no retries (0).
 	PortRetries int `json:"portRetries,omitempty"`
 
-	Origin        string `json:"origin"` // "local" | "ssh"
+	Origin        string `json:"origin"` // "local" | "ssh" | "hybrid" | "dual"
 	SSHHost       string `json:"sshHost,omitempty"`
 	SSHPort       int    `json:"sshPort,omitempty"`
 	SSHUsername   string `json:"sshUsername,omitempty"`
@@ -214,6 +214,16 @@ type AuditTargetResult struct {
 	DealerName   string `json:"dealerName"`
 	OpenPorts    []int  `json:"openPorts"`
 	IsDomestic   bool   `json:"isDomestic"`
+	// OpenPortsLocal/OpenPortsRemote are only populated for "dual" origin
+	// runs, where every target is scanned from BOTH vantage points at once
+	// (see runDualAudit) instead of being split one-or-the-other by
+	// isDomestic like "hybrid" does — the point being to compare whether a
+	// port looks open from inside Turkey vs. from the SSH-connected
+	// server. OpenPorts itself is left as the union of both in that mode,
+	// so anything that only checks OpenPorts (older report code, the CSV
+	// export) still shows a target as "has open ports" correctly.
+	OpenPortsLocal  []int `json:"openPortsLocal,omitempty"`
+	OpenPortsRemote []int `json:"openPortsRemote,omitempty"`
 }
 
 type BulkPortAuditResult struct {
@@ -225,7 +235,7 @@ type BulkPortAuditResult struct {
 // scan is running locally or over SSH, the events emitted are identical in
 // shape — the frontend never needs to know which origin produced them.
 type BulkAuditEvent struct {
-	Type       string               `json:"type"` // "started" | "progress" | "port_open" | "done" | "stopped" | "error"
+	Type       string               `json:"type"` // "started" | "progress" | "port_open" | "throughput" | "done" | "stopped" | "error"
 	PortsDone  int                  `json:"portsDone,omitempty"`
 	PortsTotal int                  `json:"portsTotal,omitempty"`
 	IP         string               `json:"ip,omitempty"`
@@ -234,13 +244,30 @@ type BulkAuditEvent struct {
 	Result     *BulkPortAuditResult `json:"result,omitempty"`
 	Code       string               `json:"code,omitempty"`
 	Message    string               `json:"message,omitempty"`
-	// Source is only set on "progress" and "port_open" events in "hybrid"
+	// BytesPerSec is only set on "throughput" events — actual bytes read
+	// off the SSH session's stdout pipe in the last ~1s window. This is
+	// the one number that proves the SSH tunnel itself is alive and
+	// actively moving data, independent of the scan's own port-count
+	// progress (which can legitimately sit still between finds — the
+	// connection carrying it hasn't).
+	// Deliberately no "omitempty": 0 is a real, common, meaningful value
+	// here (the connection is alive but idle between finds) — omitting the
+	// field would drop it from the JSON entirely, leaving the frontend
+	// with "undefined" instead of 0 and turning any arithmetic on it
+	// (e.g. formatting bytes/sec) into NaN. Same pitfall OpenPorts already
+	// guards against below, just for a number instead of a slice.
+	BytesPerSec int64 `json:"bytesPerSec"`
+	// Source is set on "progress"/"port_open" events in "hybrid"/"dual"
 	// origin runs — "local" or "remote", identifying which half of the
 	// split a progress reading or a found port came from (progress is
 	// reported separately per half rather than combined into one
 	// misleading number, since the two run at different per-target-average
 	// rates; port_open is tagged so the UI can show where each result came
-	// from). Empty in every other (non-hybrid) scenario.
+	// from). "throughput" events are only ever emitted for the SSH half,
+	// so Source is always "remote" there. Also set on "error" events raised
+	// by one half of a hybrid/dual run (see errorEvent) — that kind of
+	// error is non-fatal to the job as a whole, unlike a Source-less
+	// "error" event, which ends the run. Empty in every other scenario.
 	Source string `json:"source,omitempty"`
 }
 
@@ -318,10 +345,10 @@ func (s *BulkPortAuditService) CreateJob(ctx context.Context, req BulkPortAuditR
 	}
 	portsTotal = len(ports)
 
-	if req.Origin != "local" && req.Origin != "ssh" && req.Origin != "hybrid" {
-		return "", 0, 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\", \"ssh\", or \"hybrid\"")}
+	if req.Origin != "local" && req.Origin != "ssh" && req.Origin != "hybrid" && req.Origin != "dual" {
+		return "", 0, 0, subnet.CodeError{Code: "INVALID_PORT_MODE", Err: errors.New("origin must be \"local\", \"ssh\", \"hybrid\", or \"dual\"")}
 	}
-	if req.Origin == "ssh" || req.Origin == "hybrid" {
+	if req.Origin == "ssh" || req.Origin == "hybrid" || req.Origin == "dual" {
 		if err := s.resolveSSHProfile(ctx, &req); err != nil {
 			return "", 0, 0, err
 		}
@@ -507,6 +534,8 @@ func (s *BulkPortAuditService) RunJob(ctx context.Context, jobID string, events 
 		return s.runRemoteSSHAudit(ctx, req, targets, ports, events)
 	case "hybrid":
 		return s.runHybridAudit(ctx, req, targets, ports, events)
+	case "dual":
+		return s.runDualAudit(ctx, req, targets, ports, events)
 	default: // "local"
 		domesticTimeout := time.Duration(req.DialTimeoutDomesticMs) * time.Millisecond
 		intlTimeout := time.Duration(req.DialTimeoutInternationalMs) * time.Millisecond
@@ -718,8 +747,49 @@ func (s *BulkPortAuditService) runHybridAudit(ctx context.Context, req BulkPortA
 
 	var wg sync.WaitGroup
 	var localOpenPorts, remoteOpenPorts map[string][]int
-	var localErr, remoteErr error
 	remoteStopped := false
+
+	// The remote half is started FIRST, and the local half waits for its
+	// SSH connect+dispatch to finish (see remoteReady) before launching —
+	// otherwise both halves hit the network in the same instant, and a
+	// local scan's own burst of concurrent outbound connections (hundreds/
+	// thousands right away on a "Full Ports" run) can starve this
+	// machine's own network stack badly enough to delay the SSH
+	// handshake for as long as the local scan keeps hammering it. That
+	// looks exactly like "waits for local to finish before starting SSH"
+	// even though nothing here actually serializes them — see
+	// runRemoteSSHAuditCore's ready parameter for the full explanation.
+	var remoteReady chan struct{}
+	if len(internationalTargets) > 0 {
+		remoteReady = make(chan struct{})
+		remoteEvents := make(chan BulkAuditEvent, 64)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(remoteEvents)
+			var remoteErr error
+			remoteOpenPorts, remoteStopped, remoteErr = s.runRemoteSSHAuditCore(ctx, req, internationalTargets, ports, remoteEvents, remoteReady)
+			if remoteErr != nil {
+				events <- errorEvent(remoteErr, "remote")
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ev := range remoteEvents {
+				if ev.Type == "progress" || ev.Type == "port_open" {
+					ev.Source = "remote"
+				}
+				events <- ev
+			}
+		}()
+
+		select {
+		case <-remoteReady:
+		case <-time.After(15 * time.Second):
+		case <-ctx.Done():
+		}
+	}
 
 	if len(domesticTargets) > 0 {
 		localEvents := make(chan BulkAuditEvent, 64)
@@ -729,7 +799,11 @@ func (s *BulkPortAuditService) runHybridAudit(ctx context.Context, req BulkPortA
 		go func() {
 			defer wg.Done()
 			defer close(localEvents)
+			var localErr error
 			localOpenPorts, localErr = s.runLocalAuditCore(ctx, domesticTargets, ports, req.TargetRateLimit, domesticTimeout, intlTimeout, req.MaxConcurrentDials, req.PortRetries, localEvents)
+			if localErr != nil {
+				events <- errorEvent(localErr, "local")
+			}
 		}()
 		wg.Add(1)
 		go func() {
@@ -743,40 +817,17 @@ func (s *BulkPortAuditService) runHybridAudit(ctx context.Context, req BulkPortA
 		}()
 	}
 
-	if len(internationalTargets) > 0 {
-		remoteEvents := make(chan BulkAuditEvent, 64)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer close(remoteEvents)
-			remoteOpenPorts, remoteStopped, remoteErr = s.runRemoteSSHAuditCore(ctx, req, internationalTargets, ports, remoteEvents)
-		}()
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ev := range remoteEvents {
-				if ev.Type == "progress" || ev.Type == "port_open" {
-					ev.Source = "remote"
-				}
-				events <- ev
-			}
-		}()
-	}
-
 	wg.Wait()
-
-	if localErr != nil {
-		return localErr
-	}
-	if remoteErr != nil {
-		return remoteErr
-	}
 
 	if ctx.Err() != nil || remoteStopped {
 		events <- BulkAuditEvent{Type: "stopped"}
 		return nil
 	}
 
+	// A failure on one side (already reported above, as it happened) does
+	// not fail the whole job — the result below is simply built from
+	// whatever WAS gathered, same as if that side had found zero open
+	// ports.
 	merged := make(map[string][]int, len(localOpenPorts)+len(remoteOpenPorts))
 	for ip, p := range localOpenPorts {
 		merged[ip] = p
@@ -786,6 +837,116 @@ func (s *BulkPortAuditService) runHybridAudit(ctx context.Context, req BulkPortA
 	}
 
 	events <- BulkAuditEvent{Type: "done", Result: buildAuditResult(targets, merged, len(ports))}
+	return nil
+}
+
+// errorEvent turns a service-layer error into a non-fatal, source-tagged
+// "error" event — used when one half of a hybrid/dual run fails but the
+// job as a whole continues (see runHybridAudit/runDualAudit). Mirrors
+// apiErrorFromErr's subnet.CodeError unwrapping (that helper lives in the
+// httpapi package and isn't reachable from here).
+func errorEvent(err error, source string) BulkAuditEvent {
+	var coded subnet.CodeError
+	if errors.As(err, &coded) {
+		return BulkAuditEvent{Type: "error", Code: coded.Code, Message: coded.Error(), Source: source}
+	}
+	return BulkAuditEvent{Type: "error", Code: "INTERNAL_ERROR", Message: err.Error(), Source: source}
+}
+
+// runDualAudit scans every target from BOTH vantage points at once — the
+// full target list goes to runLocalAuditCore AND to runRemoteSSHAuditCore
+// unmodified, rather than being partitioned by isDomestic like
+// runHybridAudit does. The point is comparison: is this port open as seen
+// from this machine's own network vs. as seen from the SSH-connected
+// server, for the exact same targets — useful when a firewall/WAF rule
+// behaves differently depending on where the connection comes from, which
+// splitting by domestic/international can never reveal (each target only
+// ever gets checked from the one side hybrid mode assigns it to).
+//
+// Same "neither half owns done/stopped" structure as runHybridAudit, for
+// the same reason (that would race against the other half).
+func (s *BulkPortAuditService) runDualAudit(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent) error {
+	var wg sync.WaitGroup
+	var localOpenPorts, remoteOpenPorts map[string][]int
+	remoteStopped := false
+
+	// Remote goes first, local waits for it to finish connecting/dispatching
+	// (remoteReady) before starting — see runHybridAudit's identical
+	// comment and runRemoteSSHAuditCore's ready parameter for why: a local
+	// scan's own burst of concurrent connections can otherwise starve this
+	// machine's own network stack badly enough to stall the SSH handshake
+	// for as long as local keeps hammering it, which looks exactly like
+	// "SSH waits for local to finish" even though nothing serializes them.
+	remoteReady := make(chan struct{})
+	remoteEvents := make(chan BulkAuditEvent, 64)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(remoteEvents)
+		var remoteErr error
+		remoteOpenPorts, remoteStopped, remoteErr = s.runRemoteSSHAuditCore(ctx, req, targets, ports, remoteEvents, remoteReady)
+		if remoteErr != nil {
+			events <- errorEvent(remoteErr, "remote")
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ev := range remoteEvents {
+			if ev.Type == "progress" || ev.Type == "port_open" {
+				ev.Source = "remote"
+			}
+			events <- ev
+		}
+	}()
+
+	select {
+	case <-remoteReady:
+	case <-time.After(15 * time.Second):
+	case <-ctx.Done():
+	}
+
+	localEvents := make(chan BulkAuditEvent, 64)
+	domesticTimeout := time.Duration(req.DialTimeoutDomesticMs) * time.Millisecond
+	intlTimeout := time.Duration(req.DialTimeoutInternationalMs) * time.Millisecond
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(localEvents)
+		var localErr error
+		localOpenPorts, localErr = s.runLocalAuditCore(ctx, targets, ports, req.TargetRateLimit, domesticTimeout, intlTimeout, req.MaxConcurrentDials, req.PortRetries, localEvents)
+		// Reported the moment it happens, not after wg.Wait() below —
+		// otherwise a fast failure here sits invisible until the OTHER
+		// side (which can run for minutes on a large port range) finishes,
+		// making a genuinely broken/dead side look like it's just idle
+		// instead of telling the user right away.
+		if localErr != nil {
+			events <- errorEvent(localErr, "local")
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ev := range localEvents {
+			if ev.Type == "progress" || ev.Type == "port_open" {
+				ev.Source = "local"
+			}
+			events <- ev
+		}
+	}()
+
+	wg.Wait()
+
+	if ctx.Err() != nil || remoteStopped {
+		events <- BulkAuditEvent{Type: "stopped"}
+		return nil
+	}
+
+	// A failure on one side (already reported above, as it happened) does
+	// not fail the whole job — the result below is simply built from
+	// whatever WAS gathered, same as if that side had found zero open
+	// ports.
+	events <- BulkAuditEvent{Type: "done", Result: buildDualAuditResult(targets, localOpenPorts, remoteOpenPorts, len(ports))}
 	return nil
 }
 
@@ -808,6 +969,40 @@ func buildAuditResult(targets []auditTarget, openPorts map[string][]int, portsSc
 			DealerName:   target.dealerName,
 			OpenPorts:    ports,
 			IsDomestic:   target.isDomestic,
+		})
+	}
+	return result
+}
+
+// buildDualAuditResult is buildAuditResult's counterpart for "dual" origin
+// runs: each target carries its local-side and remote-side open ports
+// separately (OpenPortsLocal/OpenPortsRemote), plus their union in
+// OpenPorts so anything that only reads that field (CSV export, the
+// "has open ports" report filter) still works without knowing about dual
+// mode specifically.
+func buildDualAuditResult(targets []auditTarget, localOpen, remoteOpen map[string][]int, portsScanned int) *BulkPortAuditResult {
+	result := &BulkPortAuditResult{PortsScanned: portsScanned}
+	for _, target := range targets {
+		local := localOpen[target.ip]
+		if local == nil {
+			local = []int{}
+		}
+		remote := remoteOpen[target.ip]
+		if remote == nil {
+			remote = []int{}
+		}
+		union := dedupeInts(append(append([]int{}, local...), remote...))
+		sort.Ints(union)
+
+		result.Targets = append(result.Targets, AuditTargetResult{
+			IP:              target.ip,
+			DeviceName:      target.deviceName,
+			CustomerName:    target.customerName,
+			DealerName:      target.dealerName,
+			OpenPorts:       union,
+			IsDomestic:      target.isDomestic,
+			OpenPortsLocal:  local,
+			OpenPortsRemote: remote,
 		})
 	}
 	return result

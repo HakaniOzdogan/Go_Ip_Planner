@@ -2536,7 +2536,285 @@ th.sortable-th:hover {
 }
 
 .audit-full-width {
-  max-width: 880px;
+  max-width: 1320px;
+}
+
+.audit-grid {
+  display: grid;
+  grid-template-columns: minmax(380px, 480px) minmax(380px, 1fr);
+  gap: 24px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+.audit-config-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.audit-results-col {
+  position: sticky;
+  top: 20px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+
+.audit-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 48px 24px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.audit-empty-state p {
+  margin: 0;
+  max-width: 280px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+@media (max-width: 980px) {
+  .audit-grid {
+    grid-template-columns: 1fr;
+  }
+  .audit-results-col {
+    position: static;
+    max-height: none;
+  }
+}
+
+.segmented-control {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  width: fit-content;
+}
+
+.segmented-option {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.segmented-option:hover:not(:disabled):not(.active) {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.segmented-option.active {
+  background: var(--green);
+  color: #fff;
+}
+
+.segmented-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.audit-rate-presets {
+  margin-top: 8px;
+}
+
+.audit-preset-source {
+  display: inline-block;
+  margin: 8px 0 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.audit-origin-presets {
+  margin-top: 8px;
+}
+
+.audit-live-split-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.audit-live-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.audit-live-table-wrap {
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.audit-live-table {
+  margin: 0;
+}
+
+.audit-live-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-subtle);
+  z-index: 1;
+}
+
+.audit-live-table tbody tr:nth-child(even) {
+  background: rgba(0, 0, 0, 0.02);
+}
+
+.audit-live-table tbody tr:hover {
+  background: var(--green-soft);
+}
+
+.audit-throughput-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.audit-throughput-row .audit-throughput-indicator {
+  margin-bottom: 0;
+}
+
+.audit-throughput-indicator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.audit-throughput-indicator strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-throughput-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.audit-throughput-indicator.live {
+  border-color: #bfe6c8;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.audit-throughput-indicator.live strong {
+  color: var(--green);
+}
+
+.audit-throughput-indicator.live .audit-throughput-dot {
+  background: var(--green);
+  animation: audit-throughput-pulse 1s ease-in-out infinite;
+}
+
+/* "connecting": bağlantı/ajan kurulumu daha ilk ölçüm gelmeden önce de
+   gösterilsin diye ayrı bir durum — kehribar renkli, yavaşça yanıp sönen
+   nokta, "boş görünüyor ama hiçbir şey olmuyor" izlenimini önler. */
+.audit-throughput-indicator.connecting {
+  border-color: #f5dca0;
+  background: #fdf6e5;
+  color: #a1730a;
+}
+
+.audit-throughput-indicator.connecting strong {
+  color: #a1730a;
+}
+
+.audit-throughput-indicator.connecting .audit-throughput-dot {
+  background: #e0a300;
+  animation: audit-throughput-pulse-amber 1.4s ease-in-out infinite;
+}
+
+@keyframes audit-throughput-pulse-amber {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(224, 163, 0, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(224, 163, 0, 0);
+  }
+}
+
+/* "failed": one side of a hybrid/dual run errored out — reported the
+   moment it happens now (see errorEvent on the backend) instead of
+   silently sitting at 0 until the other, possibly much slower, side
+   finishes. Red, no pulse (nothing is "live" about a dead connection). */
+.audit-throughput-indicator.failed {
+  border-color: #efb3b9;
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.audit-throughput-indicator.failed strong {
+  color: var(--red);
+}
+
+.audit-throughput-indicator.failed .audit-throughput-dot {
+  background: var(--red);
+  animation: none;
+}
+
+.audit-dual-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.audit-dual-stats-col {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.audit-dual-stats-shared {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 640px) {
+  .audit-dual-stats {
+    grid-template-columns: 1fr;
+  }
+}
+
+@keyframes audit-throughput-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(31, 138, 91, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(31, 138, 91, 0);
+  }
 }
 
 .audit-source-badge {
@@ -2556,6 +2834,57 @@ th.sortable-th:hover {
 }
 
 .audit-source-badge.remote {
+  background: #fde8cc;
+  color: #a15c00;
+}
+
+/* "Her İkisi" (dual) modu: ortak bulgular yerel(yeşil)/uzak(turuncu) ile
+   karışmasın diye üçüncü, ayırt edici bir renk (mor/indigo) kullanıyor. */
+.audit-dual-status-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.audit-dual-status-badge.both {
+  background: #e6e0fb;
+  color: #5b3dd6;
+}
+
+.audit-dual-status-badge.local {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.audit-dual-status-badge.remote {
+  background: #fde8cc;
+  color: #a15c00;
+}
+
+.audit-port-chip {
+  display: inline-block;
+  margin: 2px 4px 2px 0;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.audit-port-chip.both {
+  background: #e6e0fb;
+  color: #5b3dd6;
+}
+
+.audit-port-chip.local {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.audit-port-chip.remote {
   background: #fde8cc;
   color: #a15c00;
 }
