@@ -149,16 +149,28 @@ const remoteAgentPath = "$HOME/.local/bin/bulkaudit-agent"
 // finish before starting SSH" even though nothing in the code actually
 // serializes them.
 func (s *BulkPortAuditService) runRemoteSSHAuditCore(ctx context.Context, req BulkPortAuditRequest, targets []auditTarget, ports []int, events chan<- BulkAuditEvent, ready chan<- struct{}) (openPorts map[string][]int, stopped bool, err error) {
-	client, err := dialSSHClient(req)
+	client, owned, err := s.acquireSSHClient(req)
 	if err != nil {
 		return nil, false, err
 	}
-	defer client.Close()
+	if owned {
+		defer client.Close()
+	}
 
 	if agentErr := ensureRemoteAgent(client); agentErr == nil {
-		return runRemoteSSHAuditCoreAgent(ctx, client, req, targets, ports, events, ready)
+		openPorts, stopped, err = runRemoteSSHAuditCoreAgent(ctx, client, req, targets, ports, events, ready)
+	} else {
+		openPorts, stopped, err = runRemoteSSHAuditCoreBash(ctx, client, req, targets, ports, events, ready)
 	}
-	return runRemoteSSHAuditCoreBash(ctx, client, req, targets, ports, events, ready)
+	if err != nil && !owned {
+		// The persistent connection may have died underneath us (server
+		// rebooted, network dropped) — evict it so the next job or
+		// calibration run dials a fresh one instead of repeatedly failing
+		// against a dead client until the user notices and manually
+		// reconnects.
+		s.evictActiveSSHClient(client)
+	}
+	return openPorts, stopped, err
 }
 
 // ensureRemoteAgent uploads agentbin.LinuxAMD64 to remoteAgentPath if it
@@ -547,6 +559,107 @@ func (s *BulkPortAuditService) TestSSHConnection(ctx context.Context, req BulkPo
 		return err
 	}
 	return client.Close()
+}
+
+// activeSSHConnection is the one persistent SSH connection a user can hold
+// open via ConnectSSH — key is sshConnKey(req) (host:port:username), used
+// to check whether a later job/calibration request is actually talking to
+// the same server before reusing it.
+type activeSSHConnection struct {
+	client *ssh.Client
+	key    string
+}
+
+func sshConnKey(req BulkPortAuditRequest) string {
+	port := req.SSHPort
+	if port == 0 {
+		port = 22
+	}
+	return fmt.Sprintf("%s:%d:%s", req.SSHHost, port, req.SSHUsername)
+}
+
+// ConnectSSH is the persistent version of "Bağlantıyı Kur": unlike
+// TestSSHConnection, the connection it opens is kept alive on the service
+// and reused by every scan job and calibration run that targets the same
+// host/port/username, until DisconnectSSH closes it (or it's found dead
+// and evicted — see evictActiveSSHClient). Replaces any previous
+// persistent connection rather than stacking them.
+func (s *BulkPortAuditService) ConnectSSH(ctx context.Context, req BulkPortAuditRequest) error {
+	if err := s.resolveSSHProfile(ctx, &req); err != nil {
+		return err
+	}
+	client, err := dialSSHClient(req)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	previous := s.activeSSH
+	s.activeSSH = &activeSSHConnection{client: client, key: sshConnKey(req)}
+	s.mu.Unlock()
+	if previous != nil {
+		_ = previous.client.Close()
+	}
+	return nil
+}
+
+// DisconnectSSH closes the persistent connection established by ConnectSSH,
+// if any — a no-op if nothing is connected. Called from the "Bağlantıyı
+// Kes" button and from "İptal" while a job is using the persistent
+// connection.
+func (s *BulkPortAuditService) DisconnectSSH() {
+	s.mu.Lock()
+	conn := s.activeSSH
+	s.activeSSH = nil
+	s.mu.Unlock()
+	if conn != nil {
+		_ = conn.client.Close()
+	}
+}
+
+// SSHConnectionStatus reports whether a persistent connection is currently
+// held and which server it's connected to (sshConnKey's host:port:username
+// form) — the frontend uses this to restore "Bağlı" state after a reload.
+func (s *BulkPortAuditService) SSHConnectionStatus() (connected bool, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeSSH == nil {
+		return false, ""
+	}
+	return true, s.activeSSH.key
+}
+
+// acquireSSHClient returns the persistent connection from ConnectSSH when
+// it matches req's host/port/username, otherwise dials a fresh ad-hoc one
+// exactly as before. owned reports which case happened: true means the
+// caller dialed its own client and is responsible for closing it when
+// done; false means the client is borrowed from the persistent connection
+// and must be left open for other jobs to keep using.
+func (s *BulkPortAuditService) acquireSSHClient(req BulkPortAuditRequest) (client *ssh.Client, owned bool, err error) {
+	s.mu.Lock()
+	if s.activeSSH != nil && s.activeSSH.key == sshConnKey(req) {
+		client := s.activeSSH.client
+		s.mu.Unlock()
+		return client, false, nil
+	}
+	s.mu.Unlock()
+
+	client, err = dialSSHClient(req)
+	return client, true, err
+}
+
+// evictActiveSSHClient drops the persistent connection if it's the same
+// client that just failed a request — the server may have rebooted or the
+// network dropped underneath it. Guarded by identity (not just "is a
+// persistent connection active") so a stale error from a job that grabbed
+// the client just before a reconnect can't evict the new, healthy one.
+func (s *BulkPortAuditService) evictActiveSSHClient(client *ssh.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeSSH != nil && s.activeSSH.client == client {
+		_ = s.activeSSH.client.Close()
+		s.activeSSH = nil
+	}
 }
 
 // buildRemoteAuditScript renders a self-contained bash script that mirrors

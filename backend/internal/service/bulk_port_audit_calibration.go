@@ -225,11 +225,14 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 
 	var sshClient *ssh.Client
 	if needsSSH {
-		sshClient, err = dialSSHClient(req)
+		var owned bool
+		sshClient, owned, err = s.acquireSSHClient(req)
 		if err != nil {
 			return err
 		}
-		defer sshClient.Close()
+		if owned {
+			defer sshClient.Close()
+		}
 	}
 
 	results := make([]CalibrationTargetResult, len(targets))

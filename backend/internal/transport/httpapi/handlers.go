@@ -571,6 +571,34 @@ func (r *Router) testSSHConnection(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
+// connectSSH is the persistent version of "Bağlantıyı Kur" — the
+// connection it opens stays alive on BulkPortAuditService and is reused by
+// scan jobs/calibration runs against the same server, instead of being
+// closed right after this request the way testSSHConnection's is.
+func (r *Router) connectSSH(w http.ResponseWriter, req *http.Request) {
+	var input service.BulkPortAuditRequest
+	if err := readJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON.", nil)
+		return
+	}
+
+	if err := r.deps.BulkPortAuditService.ConnectSSH(req.Context(), input); err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (r *Router) disconnectSSH(w http.ResponseWriter, req *http.Request) {
+	r.deps.BulkPortAuditService.DisconnectSSH()
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (r *Router) sshConnectionStatus(w http.ResponseWriter, req *http.Request) {
+	connected, key := r.deps.BulkPortAuditService.SSHConnectionStatus()
+	writeJSON(w, http.StatusOK, map[string]any{"connected": connected, "key": key})
+}
+
 func (r *Router) createSSHProfile(w http.ResponseWriter, req *http.Request) {
 	var input service.SaveSSHProfileRequest
 	if err := readJSON(req, &input); err != nil {

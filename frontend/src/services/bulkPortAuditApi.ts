@@ -50,6 +50,23 @@ export async function testSSHConnection(req: Partial<BulkPortAuditRequest>): Pro
   await requestJSON('/api/v1/bulk-audit/ssh/test', { method: 'POST', body: JSON.stringify(req) })
 }
 
+// connectSSH is the persistent version of "Bağlantıyı Kur": the connection
+// it opens is kept alive on the backend and reused by scan jobs/calibration
+// runs against the same host/port/username, instead of being closed right
+// after this request the way testSSHConnection's is. Stays open until
+// disconnectSSH is called.
+export async function connectSSH(req: Partial<BulkPortAuditRequest>): Promise<void> {
+  await requestJSON('/api/v1/bulk-audit/ssh/connect', { method: 'POST', body: JSON.stringify(req) })
+}
+
+export async function disconnectSSH(): Promise<void> {
+  await requestJSON('/api/v1/bulk-audit/ssh/disconnect', { method: 'POST' })
+}
+
+export async function getSSHConnectionStatus(): Promise<{ connected: boolean; key: string }> {
+  return requestJSON('/api/v1/bulk-audit/ssh/status')
+}
+
 export async function listSSHProfiles(): Promise<SSHProfileSummary[]> {
   const { profiles } = await requestJSON<{ profiles: SSHProfileSummary[] }>('/api/v1/bulk-audit/ssh/profiles')
   return profiles

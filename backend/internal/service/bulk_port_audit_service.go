@@ -281,6 +281,13 @@ type BulkPortAuditService struct {
 	jobs            map[string]BulkPortAuditRequest
 	calibrationJobs map[string]BulkPortAuditRequest
 	sshProfiles     *SSHProfileService
+	// activeSSH is the one persistent connection established via
+	// ConnectSSH ("Bağlantıyı Kur") — see remote_scan_ssh.go. Real scan
+	// jobs and calibration runs both borrow it (see acquireSSHClient)
+	// instead of dialing their own when it matches the request's
+	// host/port/username, so the user only pays the connect/auth cost
+	// once and the same tunnel is reused until they disconnect.
+	activeSSH *activeSSHConnection
 }
 
 func NewBulkPortAuditService(sshProfiles *SSHProfileService) *BulkPortAuditService {

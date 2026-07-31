@@ -4,7 +4,9 @@ import { ChevronDown, ChevronUp, Download, Gauge, Plug, Plus, ScanSearch, Square
 import {
   createAuditJob,
   streamAuditJob,
-  testSSHConnection,
+  connectSSH as apiConnectSSH,
+  disconnectSSH as apiDisconnectSSH,
+  getSSHConnectionStatus,
   listSSHProfiles,
   saveSSHProfile,
   deleteSSHProfile,
@@ -165,9 +167,15 @@ const sshPrivateKey = ref('')
 const sshProfiles = ref<SSHProfileSummary[]>([])
 const selectedProfileId = ref('')
 const newProfileName = ref('')
-const testConnectionStatus = ref<'idle' | 'testing' | 'success' | 'error'>('idle')
+// testConnectionStatus/testConnectionMessage now track the PERSISTENT
+// connection (see connectSSH/disconnectSSHConnection below) — "success"
+// means a live SSH connection is currently held open on the backend and
+// will be reused by scan jobs/calibration, not just "the last test
+// happened to succeed".
+const testConnectionStatus = ref<'idle' | 'connecting' | 'success' | 'error'>('idle')
 const testConnectionMessage = ref('')
 const saveProfileMessage = ref('')
+const sshConnected = ref(false)
 
 async function loadSSHProfiles() {
   try {
@@ -177,6 +185,22 @@ async function loadSSHProfiles() {
   }
 }
 onMounted(loadSSHProfiles)
+
+// Restores "Bağlı" state after a page reload — the backend connection
+// itself survives a frontend refresh (it lives on the service, not this
+// component), so without this the UI would wrongly show "disconnected"
+// while a job could still silently reuse the still-open connection.
+onMounted(async () => {
+  try {
+    const status = await getSSHConnectionStatus()
+    if (status.connected) {
+      sshConnected.value = true
+      testConnectionStatus.value = 'success'
+    }
+  } catch {
+    // Non-fatal — worst case the button just offers to (re)connect.
+  }
+})
 
 function onSelectProfile() {
   const profile = sshProfiles.value.find((p) => p.id === selectedProfileId.value)
@@ -196,28 +220,49 @@ function clearSelectedProfile() {
   selectedProfileId.value = ''
 }
 
-async function testConnection() {
-  testConnectionStatus.value = 'testing'
+function sshConnectPayload() {
+  return selectedProfileId.value
+    ? { origin: 'ssh' as const, sshProfileId: selectedProfileId.value }
+    : {
+        origin: 'ssh' as const,
+        sshHost: sshHost.value.trim(),
+        sshPort: sshPort.value,
+        sshUsername: sshUsername.value.trim(),
+        sshAuthMode: sshAuthMode.value,
+        sshPassword: sshAuthMode.value === 'password' ? sshPassword.value : undefined,
+        sshPrivateKey: sshAuthMode.value === 'key' ? sshPrivateKey.value : undefined,
+      }
+}
+
+// "Bağlantıyı Kur" — opens a connection that stays alive on the backend
+// (see ConnectSSH in remote_scan_ssh.go) and is reused by every scan job
+// and calibration run targeting the same server, instead of reconnecting
+// from scratch each time. Only "Bağlantıyı Kes" (or cancelling a running
+// scan — see cancelScan) closes it again.
+async function connectSSHConnection() {
+  testConnectionStatus.value = 'connecting'
   testConnectionMessage.value = ''
   try {
-    await testSSHConnection(
-      selectedProfileId.value
-        ? { origin: 'ssh', sshProfileId: selectedProfileId.value }
-        : {
-            origin: 'ssh',
-            sshHost: sshHost.value.trim(),
-            sshPort: sshPort.value,
-            sshUsername: sshUsername.value.trim(),
-            sshAuthMode: sshAuthMode.value,
-            sshPassword: sshAuthMode.value === 'password' ? sshPassword.value : undefined,
-            sshPrivateKey: sshAuthMode.value === 'key' ? sshPrivateKey.value : undefined,
-          },
-    )
+    await apiConnectSSH(sshConnectPayload())
     testConnectionStatus.value = 'success'
+    sshConnected.value = true
   } catch (err) {
     testConnectionStatus.value = 'error'
+    sshConnected.value = false
     testConnectionMessage.value = err instanceof BulkPortAuditApiError ? err.message : 'Bağlantı kurulamadı.'
   }
+}
+
+async function disconnectSSHConnection() {
+  try {
+    await apiDisconnectSSH()
+  } catch {
+    // Best-effort — the backend connection is torn down either way once
+    // the process notices it's unused; the UI shouldn't block on this.
+  }
+  sshConnected.value = false
+  testConnectionStatus.value = 'idle'
+  testConnectionMessage.value = ''
 }
 
 async function saveProfile() {
@@ -312,6 +357,24 @@ function dualStatusLabel(entry: DualFoundEntry): string {
   const status = dualStatus(entry)
   return status === 'both' ? 'Ortak' : status === 'local' ? 'Sadece Yerel' : 'Sadece Uzak Sunucu'
 }
+
+// Bulunan Açık Port sayısı "Her İkisi" modunda ortak bir toplam OLARAK
+// gösterilmemeli — aynı (ip, port) hem yerelde hem uzak sunucuda
+// bulunduysa liveFoundTotal onu İKİ KEZ sayar (her taraf kendi olayını
+// gönderir), "ortak toplam" etiketi bu yüzden yanıltıcıydı. dualFound zaten
+// (ip, port) başına tek satır tutuyor (bkz. onPortOpen), o yüzden gerçek
+// yerelde/uzak sunucuda/ortak sayıları oradan hesaplanır.
+const dualPortStats = computed(() => {
+  let localOnly = 0
+  let remoteOnly = 0
+  let both = 0
+  for (const f of dualFound.value) {
+    if (f.local && f.remote) both++
+    else if (f.local) localOnly++
+    else remoteOnly++
+  }
+  return { local: localOnly + both, remote: remoteOnly + both, both }
+})
 
 // Splits a dual-mode target's two port lists into the three categories the
 // final report shows as separate colored columns.
@@ -756,6 +819,12 @@ function cancelScan() {
   stop = null
   running.value = false
   stopTicker()
+  // "İptal" is also where the persistent SSH connection's lifetime ends —
+  // it stays open across the whole scan (reused, not reconnected — see
+  // connectSSHConnection) precisely until the user cancels.
+  if (sshConnected.value) {
+    disconnectSSHConnection()
+  }
 }
 
 // Bayi → Müşteri → Cihaz hiyerarşisinde grupla; sadece açık portu olan
@@ -806,8 +875,6 @@ function exportCSV() {
       <h2>Toplu Port Denetimi</h2>
     </div>
 
-    <div class="audit-grid">
-    <div class="audit-config-col">
     <details class="audit-collapsible audit-devices" open>
       <summary>Cihazlar ({{ devices.length }})</summary>
       <div v-for="(device, dIndex) in devices" :key="dIndex" class="audit-device-card">
@@ -871,67 +938,6 @@ function exportCSV() {
         <span>İçe Aktar (üzerine yazar)</span>
       </button>
       <p v-if="jsonImportError" class="inline-error">{{ jsonImportError }}</p>
-    </details>
-
-    <details class="audit-collapsible audit-calibration">
-      <summary>Sınırları Tespit Et (opsiyonel)</summary>
-      <p class="mail-receiver-status-note">
-        Taramadan önce her hedefe gerçek ölçüm denemeleri yapılır — gerçek gecikmeye (RTT) göre güvenli bir port yanıt bekleme süresi, ve hedef kademeli olarak zorlanarak güvenli bir azami hız önerilir. <strong>Bu, normal taramadan daha görünür/agresif bir test trafiğidir</strong> ve hedef başına birkaç on saniye sürebilir.
-        <template v-if="origin === 'ssh' || origin === 'hybrid' || origin === 'dual'">
-          Yurt dışı hedefler, gerçek tarama hangi yoldan geçecekse (yukarıdaki SSH sunucusu üzerinden) o yoldan ölçülür — bu sayede önerilen hız, yerelden değil gerçek bağlantı noktasından gözlenen gecikmeye göre belirlenir.
-        </template>
-      </p>
-      <div class="field-row">
-        <button type="button" class="secondary-button" :disabled="!hasAnyIP || calibrating" @click="runCalibration">
-          <Gauge :size="14" />
-          <span>{{ calibrating ? 'Ölçülüyor...' : 'Sınırları Tespit Et' }}</span>
-        </button>
-        <button v-if="calibrating" type="button" class="secondary-button" @click="cancelCalibration">
-          <Square :size="14" />
-          <span>İptal</span>
-        </button>
-      </div>
-      <p v-if="calibrationProgressText" class="mail-receiver-status-note">{{ calibrationProgressText }}</p>
-      <p v-if="calibrationError" class="inline-error">{{ calibrationError }}</p>
-
-      <section v-if="calibrationSteps.length" class="audit-calibration-steps">
-        <button type="button" class="secondary-button" @click="showRampSteps = !showRampSteps">
-          <ChevronUp v-if="showRampSteps" :size="14" />
-          <ChevronDown v-else :size="14" />
-          <span>{{ showRampSteps ? 'Hız Rampasını Gizle' : 'Hız Rampasını Göster (Canlı)' }}</span>
-        </button>
-        <template v-if="showRampSteps">
-          <h4 class="whois-section-title">Hız Rampası — Canlı</h4>
-          <ul class="receiver-conversation">
-            <li v-for="(s, i) in calibrationSteps.slice(-30).reverse()" :key="i" class="receiver-bubble">
-              <strong>{{ s.ip }}</strong> — {{ phaseLabel(s.phase) }}, adım {{ s.step }}: {{ s.rate.toFixed(1) }} port/sn
-              <span :class="s.degraded ? 'inline-error' : ''">{{ s.degraded ? ' → bozuldu' : ' → iyi' }}</span>
-            </li>
-          </ul>
-        </template>
-      </section>
-
-      <div v-if="calibrationSummary" class="audit-calibration-result">
-        <table class="audit-report-table">
-          <thead>
-            <tr><th>IP</th><th>Konum</th><th>Önerilen Timeout (ms)</th><th>Önerilen Hız (port/sn)</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="t in calibrationSummary.targets" :key="t.ip">
-              <td class="dns-mono">{{ t.ip }}</td>
-              <td>{{ t.isDomestic ? 'Yurt İçi' : 'Yurt Dışı' }}</td>
-              <td class="dns-mono">{{ t.recommendedDialTimeoutMs }}{{ !t.timeoutCalibrated ? ' (varsayılan — hiç yanıt alınamadı)' : '' }}</td>
-              <td class="dns-mono">{{ t.recommendedRatePerSecond.toFixed(1) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p class="mail-receiver-status-note">
-          Önerilen ayarlar: Yurt İçi timeout {{ calibrationSummary.recommendedDialTimeoutDomesticMs }}ms, Yurt Dışı timeout {{ calibrationSummary.recommendedDialTimeoutInternationalMs }}ms, hedef başına hız {{ calibrationSummary.recommendedTargetRateLimit.toFixed(1) }} port/sn (en toleranssız hedefe göre).
-        </p>
-        <button type="button" class="secondary-button" @click="applyCalibrationToSettings">
-          <span>Ayarlara Uygula</span>
-        </button>
-      </div>
     </details>
 
     <form class="mail-form" @submit.prevent="running ? cancelScan() : start()">
@@ -1053,12 +1059,24 @@ function exportCSV() {
         </label>
 
         <div class="field-row">
-          <button type="button" class="secondary-button" :disabled="testConnectionStatus === 'testing'" @click="testConnection">
+          <button
+            v-if="!sshConnected"
+            type="button"
+            class="secondary-button"
+            :disabled="testConnectionStatus === 'connecting'"
+            @click="connectSSHConnection"
+          >
             <Plug :size="14" />
-            <span>{{ testConnectionStatus === 'testing' ? 'Bağlanılıyor...' : 'Bağlantıyı Kur' }}</span>
+            <span>{{ testConnectionStatus === 'connecting' ? 'Bağlanılıyor...' : 'Bağlantıyı Kur' }}</span>
+          </button>
+          <button v-else type="button" class="secondary-button" @click="disconnectSSHConnection">
+            <Plug :size="14" />
+            <span>Bağlantıyı Kes</span>
           </button>
         </div>
-        <p v-if="testConnectionStatus === 'success'" class="mail-receiver-status-note">✓ Bağlantı başarılı.</p>
+        <p v-if="testConnectionStatus === 'success'" class="mail-receiver-status-note">
+          ✓ Bağlı — bu bağlantı, iptal edene kadar kalibrasyon ve tarama işlerinde yeniden kurulmadan kullanılacak.
+        </p>
         <p v-if="testConnectionStatus === 'error'" class="inline-error">✗ {{ testConnectionMessage }}</p>
 
         <div v-if="!selectedProfileId" class="field-row">
@@ -1072,6 +1090,67 @@ function exportCSV() {
         </div>
         <p v-if="saveProfileMessage" class="inline-error">{{ saveProfileMessage }}</p>
       </template>
+
+      <details class="audit-collapsible audit-calibration">
+        <summary>Sınırları Tespit Et (opsiyonel)</summary>
+        <p class="mail-receiver-status-note">
+          Taramadan önce her hedefe gerçek ölçüm denemeleri yapılır — gerçek gecikmeye (RTT) göre güvenli bir port yanıt bekleme süresi, ve hedef kademeli olarak zorlanarak güvenli bir azami hız önerilir. <strong>Bu, normal taramadan daha görünür/agresif bir test trafiğidir</strong> ve hedef başına birkaç on saniye sürebilir.
+          <template v-if="origin === 'ssh' || origin === 'hybrid' || origin === 'dual'">
+            Yurt dışı hedefler, gerçek tarama hangi yoldan geçecekse (yukarıdaki SSH sunucusu üzerinden) o yoldan ölçülür — bu sayede önerilen hız, yerelden değil gerçek bağlantı noktasından gözlenen gecikmeye göre belirlenir. <strong v-if="sshConnected">Az önce kurduğun bağlantı zaten açık — kalibrasyon yeniden bağlanmadan onu kullanacak.</strong>
+          </template>
+        </p>
+        <div class="field-row">
+          <button type="button" class="secondary-button" :disabled="!hasAnyIP || calibrating" @click="runCalibration">
+            <Gauge :size="14" />
+            <span>{{ calibrating ? 'Ölçülüyor...' : 'Sınırları Tespit Et' }}</span>
+          </button>
+          <button v-if="calibrating" type="button" class="secondary-button" @click="cancelCalibration">
+            <Square :size="14" />
+            <span>İptal</span>
+          </button>
+        </div>
+        <p v-if="calibrationProgressText" class="mail-receiver-status-note">{{ calibrationProgressText }}</p>
+        <p v-if="calibrationError" class="inline-error">{{ calibrationError }}</p>
+
+        <section v-if="calibrationSteps.length" class="audit-calibration-steps">
+          <button type="button" class="secondary-button" @click="showRampSteps = !showRampSteps">
+            <ChevronUp v-if="showRampSteps" :size="14" />
+            <ChevronDown v-else :size="14" />
+            <span>{{ showRampSteps ? 'Hız Rampasını Gizle' : 'Hız Rampasını Göster (Canlı)' }}</span>
+          </button>
+          <template v-if="showRampSteps">
+            <h4 class="whois-section-title">Hız Rampası — Canlı</h4>
+            <ul class="receiver-conversation">
+              <li v-for="(s, i) in calibrationSteps.slice(-30).reverse()" :key="i" class="receiver-bubble">
+                <strong>{{ s.ip }}</strong> — {{ phaseLabel(s.phase) }}, adım {{ s.step }}: {{ s.rate.toFixed(1) }} port/sn
+                <span :class="s.degraded ? 'inline-error' : ''">{{ s.degraded ? ' → bozuldu' : ' → iyi' }}</span>
+              </li>
+            </ul>
+          </template>
+        </section>
+
+        <div v-if="calibrationSummary" class="audit-calibration-result">
+          <table class="audit-report-table">
+            <thead>
+              <tr><th>IP</th><th>Konum</th><th>Önerilen Timeout (ms)</th><th>Önerilen Hız (port/sn)</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="t in calibrationSummary.targets" :key="t.ip">
+                <td class="dns-mono">{{ t.ip }}</td>
+                <td>{{ t.isDomestic ? 'Yurt İçi' : 'Yurt Dışı' }}</td>
+                <td class="dns-mono">{{ t.recommendedDialTimeoutMs }}{{ !t.timeoutCalibrated ? ' (varsayılan — hiç yanıt alınamadı)' : '' }}</td>
+                <td class="dns-mono">{{ t.recommendedRatePerSecond.toFixed(1) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="mail-receiver-status-note">
+            Önerilen ayarlar: Yurt İçi timeout {{ calibrationSummary.recommendedDialTimeoutDomesticMs }}ms, Yurt Dışı timeout {{ calibrationSummary.recommendedDialTimeoutInternationalMs }}ms, hedef başına hız {{ calibrationSummary.recommendedTargetRateLimit.toFixed(1) }} port/sn (en toleranssız hedefe göre).
+          </p>
+          <button type="button" class="secondary-button" @click="applyCalibrationToSettings">
+            <span>Ayarlara Uygula</span>
+          </button>
+        </div>
+      </details>
 
       <section class="audit-advanced">
         <button type="button" class="text-button" @click="showAdvanced = !showAdvanced">
@@ -1114,9 +1193,8 @@ function exportCSV() {
         <span>İptal</span>
       </button>
     </form>
-    </div>
 
-    <div class="audit-results-col">
+    <div class="audit-results-section">
     <p v-if="error" class="inline-error">{{ error }}</p>
 
     <div v-if="origin === 'hybrid' || origin === 'dual'" class="audit-throughput-row">
@@ -1201,9 +1279,23 @@ function exportCSV() {
         </div>
       </div>
       <div class="audit-dual-stats-shared">
-        <div class="stat-tile">
+        <template v-if="origin === 'dual'">
+          <div class="stat-tile">
+            <div class="stat-num">{{ dualPortStats.local }}</div>
+            <div class="stat-label">{{ splitGroupLabels.statLabels.local }} — Bulunan Açık Port</div>
+          </div>
+          <div class="stat-tile">
+            <div class="stat-num">{{ dualPortStats.remote }}</div>
+            <div class="stat-label">{{ splitGroupLabels.statLabels.remote }} — Bulunan Açık Port</div>
+          </div>
+          <div class="stat-tile">
+            <div class="stat-num">{{ dualPortStats.both }}</div>
+            <div class="stat-label">Ortak (İkisinde de) Açık Port</div>
+          </div>
+        </template>
+        <div v-else class="stat-tile">
           <div class="stat-num">{{ liveFoundTotal }}</div>
-          <div class="stat-label">Bulunan Açık Port (Ortak Toplam)</div>
+          <div class="stat-label">Bulunan Açık Port (Toplam)</div>
         </div>
       </div>
     </div>
@@ -1390,7 +1482,6 @@ function exportCSV() {
     <div v-if="!running && !result && !liveFoundTotal" class="audit-empty-state">
       <ScanSearch :size="28" />
       <p>Tarama başladığında ilerleme, canlı bulunan portlar ve rapor burada görünecek.</p>
-    </div>
     </div>
     </div>
   </section>

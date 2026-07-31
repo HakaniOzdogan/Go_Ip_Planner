@@ -205,6 +205,21 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Persistent connection: connect (kept alive + reused by later jobs),
+	// disconnect, and status (so the frontend can restore "Bağlı" state).
+	if path == "/api/v1/bulk-audit/ssh/connect" && req.Method == http.MethodPost {
+		r.connectSSH(w, req)
+		return
+	}
+	if path == "/api/v1/bulk-audit/ssh/disconnect" && req.Method == http.MethodPost {
+		r.disconnectSSH(w, req)
+		return
+	}
+	if path == "/api/v1/bulk-audit/ssh/status" && req.Method == http.MethodGet {
+		r.sshConnectionStatus(w, req)
+		return
+	}
+
 	// Saved SSH connections: POST to save, GET to list.
 	if path == "/api/v1/bulk-audit/ssh/profiles" {
 		switch req.Method {
