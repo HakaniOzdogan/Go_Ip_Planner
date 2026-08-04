@@ -91,6 +91,12 @@ type CalibrationTargetResult struct {
 	TimeoutCalibrated        bool    `json:"timeoutCalibrated"` // false = no definitive response seen at all; fell back to the existing default
 	RecommendedRatePerSecond float64 `json:"recommendedRatePerSecond"`
 	SampleOpenPorts          []int   `json:"sampleOpenPorts"` // opportunistic — ports found open during calibration itself
+	// Source is "local" or "remote" — which path this particular
+	// measurement was taken over. Under "dual" origin a single IP produces
+	// TWO of these (one per path, run concurrently — see pathsForOrigin in
+	// RunCalibration), since the real dual scan hits it from both sides
+	// and each side can tolerate a different rate.
+	Source string `json:"source"`
 }
 
 type CalibrationSummary struct {
@@ -108,6 +114,12 @@ type CalibrationEvent struct {
 	TargetIndex int                      `json:"targetIndex,omitempty"`
 	TargetCount int                      `json:"targetCount,omitempty"`
 	IP          string                   `json:"ip,omitempty"`
+	// Source is "local" or "remote" — which path this progress/result
+	// belongs to. Only set on "target_progress"/"target_result" events; a
+	// single IP can be measured over both paths at once under "dual"
+	// origin, so the frontend needs this to keep the two live ramps
+	// (one per path) visually separate instead of interleaving them.
+	Source      string                   `json:"source,omitempty"`
 	Phase       string                   `json:"phase,omitempty"` // "rtt" | "ramp" | "refine"
 	Step        int                      `json:"step,omitempty"`
 	// Rate/Degraded are only meaningful for "ramp"/"refine" steps (the
@@ -196,30 +208,45 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 
 	events <- CalibrationEvent{Type: "started", TargetCount: len(targets)}
 
-	// useRemoteFor mirrors exactly which targets the real scan would route
-	// through the SSH server for this origin, so calibration measures each
-	// target over the same path it will actually be scanned on: "ssh"
-	// sends every target over SSH regardless of isDomestic (a target's
-	// classification only picks a timeout profile there, it never keeps a
-	// target local); "hybrid" and "dual" both send only its international
-	// targets remotely — "dual" additionally scans every target locally
-	// too, but calibration only measures one path per target, so the
-	// international/domestic split is used as a reasonable stand-in there.
-	useRemoteFor := func(t auditTarget) bool {
+	// pathsForOrigin mirrors exactly which path(s) the real scan would
+	// route this target through for this origin, so calibration measures
+	// each target over the same path(s) it will actually be scanned on:
+	// "ssh" sends every target over SSH regardless of isDomestic (a
+	// target's classification only picks a timeout profile there, it
+	// never keeps a target local); "hybrid" sends domestic targets locally
+	// and international ones remotely (one path each); "dual" — like the
+	// real dual scan — hits every target from BOTH paths at once, so it
+	// returns both and calibration measures each one independently
+	// (two goroutines, two live ramps, two final rates for the same IP).
+	pathsForOrigin := func(t auditTarget) []string {
 		switch req.Origin {
 		case "ssh":
-			return true
-		case "hybrid", "dual":
-			return !t.isDomestic
+			return []string{"remote"}
+		case "hybrid":
+			if t.isDomestic {
+				return []string{"local"}
+			}
+			return []string{"remote"}
+		case "dual":
+			return []string{"local", "remote"}
 		default:
-			return false
+			return []string{"local"}
 		}
 	}
+
+	type calibrationTask struct {
+		targetIndex int
+		target      auditTarget
+		source      string
+	}
+	var tasks []calibrationTask
 	needsSSH := false
-	for _, t := range targets {
-		if useRemoteFor(t) {
-			needsSSH = true
-			break
+	for i, t := range targets {
+		for _, source := range pathsForOrigin(t) {
+			tasks = append(tasks, calibrationTask{targetIndex: i, target: t, source: source})
+			if source == "remote" {
+				needsSSH = true
+			}
 		}
 	}
 
@@ -235,11 +262,11 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 		}
 	}
 
-	results := make([]CalibrationTargetResult, len(targets))
+	results := make([]CalibrationTargetResult, len(tasks))
 	var wg sync.WaitGroup
-	for i, target := range targets {
+	for ti, task := range tasks {
 		wg.Add(1)
-		go func(i int, target auditTarget) {
+		go func(ti int, task calibrationTask) {
 			defer wg.Done()
 			// A hard ceiling per target — RTT probing + the coarse ramp +
 			// the refinement pass are all bounded individually, but a
@@ -252,15 +279,16 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 			targetCtx, cancel := context.WithTimeout(ctx, calibrationPerTargetDeadline)
 			defer cancel()
 
+			target := task.target
 			probe := calibrationProbeFunc(localCalibrationProbe)
-			if useRemoteFor(target) {
+			if task.source == "remote" {
 				prober, err := newRemoteCalibrationProber(sshClient)
 				if err != nil {
 					// The real scan would also fail to reach this target
 					// over SSH — reported as an uncalibrated result rather
 					// than aborting every other target's measurement.
-					results[i] = CalibrationTargetResult{IP: target.ip, DeviceName: target.deviceName, IsDomestic: target.isDomestic, RecommendedDialTimeoutMs: defaultDialTimeoutInternationalMs}
-					events <- CalibrationEvent{Type: "target_result", TargetIndex: i, TargetCount: len(targets), IP: target.ip, Result: &results[i]}
+					results[ti] = CalibrationTargetResult{IP: target.ip, DeviceName: target.deviceName, IsDomestic: target.isDomestic, RecommendedDialTimeoutMs: defaultDialTimeoutInternationalMs, Source: task.source}
+					events <- CalibrationEvent{Type: "target_result", TargetIndex: task.targetIndex, TargetCount: len(targets), IP: target.ip, Source: task.source, Result: &results[ti]}
 					return
 				}
 				defer prober.close()
@@ -268,11 +296,12 @@ func (s *BulkPortAuditService) RunCalibration(ctx context.Context, jobID string,
 			}
 
 			result := calibrateTarget(targetCtx, target, probe, func(phase string, step int, rate float64, degraded bool) {
-				events <- CalibrationEvent{Type: "target_progress", TargetIndex: i, TargetCount: len(targets), IP: target.ip, Phase: phase, Step: step, Rate: rate, Degraded: degraded}
+				events <- CalibrationEvent{Type: "target_progress", TargetIndex: task.targetIndex, TargetCount: len(targets), IP: target.ip, Source: task.source, Phase: phase, Step: step, Rate: rate, Degraded: degraded}
 			})
-			results[i] = result
-			events <- CalibrationEvent{Type: "target_result", TargetIndex: i, TargetCount: len(targets), IP: target.ip, Result: &result}
-		}(i, target)
+			result.Source = task.source
+			results[ti] = result
+			events <- CalibrationEvent{Type: "target_result", TargetIndex: task.targetIndex, TargetCount: len(targets), IP: target.ip, Source: task.source, Result: &result}
+		}(ti, task)
 	}
 	wg.Wait()
 

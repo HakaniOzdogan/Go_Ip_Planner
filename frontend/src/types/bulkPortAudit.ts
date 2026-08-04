@@ -96,6 +96,8 @@ export type CalibrationTargetResult = {
   timeoutCalibrated: boolean
   recommendedRatePerSecond: number
   sampleOpenPorts: number[]
+  /** "local" or "remote" — under "dual" origin the same IP produces one result per path. */
+  source: 'local' | 'remote'
 }
 
 export type CalibrationSummary = {
@@ -112,12 +114,13 @@ export type CalibrationEvent =
       targetIndex: number
       targetCount: number
       ip: string
+      source: 'local' | 'remote'
       phase: 'rtt' | 'ramp' | 'refine'
       step: number
       rate: number
       degraded: boolean
     }
-  | { type: 'target_result'; targetIndex: number; targetCount: number; ip: string; result: CalibrationTargetResult }
+  | { type: 'target_result'; targetIndex: number; targetCount: number; ip: string; source: 'local' | 'remote'; result: CalibrationTargetResult }
   | { type: 'done'; summary: CalibrationSummary }
   | { type: 'stopped' }
   | { type: 'error'; code: string; message: string }

@@ -440,12 +440,42 @@ const calibrating = ref(false)
 const calibrationProgressText = ref('')
 const calibrationSummary = ref<CalibrationSummary | null>(null)
 const calibrationError = ref('')
-const calibrationSteps = ref<{ ip: string; phase: 'rtt' | 'ramp' | 'refine'; step: number; rate: number; degraded: boolean }[]>([])
-const showRampSteps = ref(false)
 let stopCalibration: (() => void) | null = null
 
 function phaseLabel(phase: 'rtt' | 'ramp' | 'refine'): string {
   return phase === 'rtt' ? 'RTT ölçümü' : phase === 'ramp' ? 'hız rampası' : 'ince arama'
+}
+
+// Her girilen IP için bir kutucuk, kutucuk içinde o IP'nin ölçüldüğü
+// her yol (yerel/uzak sunucu — "Her İkisi" modunda ikisi birden aynı anda
+// ölçülür) kendi canlı adım listesini ve sonunda tek bir azami hızı taşır.
+// "live" en fazla 3 eleman tutar (kayan pencere — yeni adım geldikçe en
+// eskisi düşer), "final" set edilince (o yolun ölçümü bittiğinde) "live"
+// artık gösterilmez, sadece azami hız kalır — bkz. calibrationBoxDisplay.
+type CalibSourceState = {
+  live: { phase: 'rtt' | 'ramp' | 'refine'; step: number; rate: number; degraded: boolean }[]
+  final: { rate: number; timeoutMs: number; timeoutCalibrated: boolean } | null
+}
+type CalibBoxState = {
+  ip: string
+  deviceName: string
+  sources: Partial<Record<'local' | 'remote', CalibSourceState>>
+}
+const CALIB_LIVE_WINDOW = 3
+const calibrationBoxes = ref<Map<string, CalibBoxState>>(new Map())
+
+// calibrating.value true + hiçbir kaynağı henüz "final" olmamış bir kutucuk
+// hâlâ "Hesaplanıyor..." gösterir; tüm kaynakları bitmiş ya da tarama tümden
+// durmuş/hata almış bir kutucukta bu not kaybolur.
+function calibBoxPending(box: CalibBoxState): boolean {
+  if (!calibrating.value) return false
+  const sources = Object.values(box.sources)
+  if (!sources.length) return true
+  return sources.some((s) => s && !s.final)
+}
+
+function calibActiveSources(box: CalibBoxState): ('local' | 'remote')[] {
+  return (['local', 'remote'] as const).filter((s) => box.sources[s])
 }
 
 function sourceLabel(source: 'local' | 'remote' | undefined): string {
@@ -485,8 +515,13 @@ async function runCalibration() {
   calibrating.value = true
   calibrationError.value = ''
   calibrationSummary.value = null
-  calibrationSteps.value = []
   calibrationProgressText.value = 'Başlatılıyor...'
+  // Girilen her IP için baştan bir kutucuk oluşturulur (henüz hiç kaynak
+  // ölçülmeye başlamamış olsa bile) — kutucuklar "sırada" görünsün diye,
+  // ilk olayı bekleyip aniden belirmesinler diye.
+  calibrationBoxes.value = new Map(
+    cleanDevices.flatMap((d) => d.ip_addresses.map((ip) => [ip, { ip, deviceName: d.device_name, sources: {} }] as const)),
+  )
 
   try {
     // Aynı istek şekli (origin + SSH alanları dahil) gerçek taramayla
@@ -494,18 +529,32 @@ async function runCalibration() {
     // aynı yoldan (yerel ya da SSH sunucusu üzerinden) ölçülür.
     const { jobId } = await createCalibrationJob(buildRequest())
     stopCalibration = streamCalibrationJob(jobId, {
-      onTargetProgress: (targetIndex, targetCount, ip, phase, step, rate, degraded) => {
-        calibrationProgressText.value = `Hedef ${targetIndex + 1}/${targetCount} (${ip}) — ${phaseLabel(phase)}, adım ${step}`
+      onTargetProgress: (targetIndex, targetCount, ip, phase, step, rate, degraded, source) => {
+        calibrationProgressText.value = `Hedef ${targetIndex + 1}/${targetCount} (${ip}) — ${sourceLabel(source)} — ${phaseLabel(phase)}, adım ${step}`
+        const box = calibrationBoxes.value.get(ip)
+        if (!box) return
+        let s = box.sources[source]
+        if (!s) {
+          s = { live: [], final: null }
+          box.sources[source] = s
+        }
         // Sadece hız rampası/ince arama adımları burada anlamlı — RTT
-        // fazının test ettiği bir "hız" yok, o yüzden listeye eklenmiyor.
+        // fazının test ettiği bir "hız" yok, o yüzden kayan pencereye
+        // eklenmiyor (yine de box.sources[source] üstte oluşturulur ki
+        // "Hesaplanıyor..." notu RTT aşamasında da görünsün).
         if (phase === 'ramp' || phase === 'refine') {
-          calibrationSteps.value.push({ ip, phase, step, rate, degraded })
-          // Only the last 30 are ever displayed — same batch-trim approach
-          // as liveFound, so a calibration run against many targets can't
-          // grow this unbounded either.
-          if (calibrationSteps.value.length > 200) {
-            calibrationSteps.value = calibrationSteps.value.slice(-100)
-          }
+          s.live.push({ phase, step, rate, degraded })
+          if (s.live.length > CALIB_LIVE_WINDOW) s.live = s.live.slice(-CALIB_LIVE_WINDOW)
+        }
+      },
+      onTargetResult: (targetIndex, ip, result, source) => {
+        const box = calibrationBoxes.value.get(ip)
+        if (!box) return
+        // Bu yolun ölçümü bitti — canlı adım listesi tamamen kaldırılır,
+        // yerine sadece azami desteklenen hız yazılır.
+        box.sources[source] = {
+          live: [],
+          final: { rate: result.recommendedRatePerSecond, timeoutMs: result.recommendedDialTimeoutMs, timeoutCalibrated: result.timeoutCalibrated },
         }
       },
       onDone: (summary) => {
@@ -941,15 +990,31 @@ function exportCSV() {
     </details>
 
     <form class="mail-form" @submit.prevent="running ? cancelScan() : start()">
+      <div class="field">
+        <span>Kapsam</span>
+        <div class="segmented-control audit-scope-presets">
+          <button type="button" class="segmented-option" :class="{ active: portMode === 'common' }" :disabled="running" @click="portMode = 'common'">
+            Yaygın Portlar
+          </button>
+          <button type="button" class="segmented-option" :class="{ active: portMode === 'full' }" :disabled="running" @click="portMode = 'full'">
+            Tüm Portlar
+          </button>
+          <button type="button" class="segmented-option" :class="{ active: portMode === 'custom' }" :disabled="running" @click="portMode = 'custom'">
+            Özel
+          </button>
+        </div>
+      </div>
+      <label v-if="portMode === 'custom'" class="field audit-scope-custom">
+        <span>Portlar</span>
+        <input v-model="customPorts" autocomplete="off" placeholder="22,80,443,1000-2000" :disabled="running" />
+        <span class="receiver-address-meta">Virgülle ayrılmış port listesi ve/veya aralık ("başlangıç-bitiş") — ikisi birlikte de yazılabilir.</span>
+      </label>
+      <p v-if="portMode === 'common'" class="mail-receiver-status-note">Yaygın Portlar: ~240 iyi bilinen port, hızlı bir tarama için.</p>
+      <p v-if="portMode === 'full'" class="mail-receiver-status-note">
+        Tüm Portlar (1-65535) seçildi — güvenli (düşük) bir hızla bu gerçekten saatler sürer, bu port taraması tespit sistemlerinden kaçınmanın doğal bedelidir. Hızlı ama daha görünür bir tarama istiyorsan hızı artırabilirsin.
+      </p>
+
       <div class="field-row">
-        <label class="field">
-          <span>Kapsam</span>
-          <select v-model="portMode" :disabled="running">
-            <option value="common">Bilinen Portlar (~240 port, hızlı)</option>
-            <option value="full">Tüm Portlar (1-65535)</option>
-            <option value="custom">Özel (liste/aralık)</option>
-          </select>
-        </label>
         <label class="field">
           <span>Hedef Başına Hız (port/saniye)</span>
           <input v-model.number="targetRateLimit" type="number" min="0.1" step="0.5" :disabled="running" />
@@ -973,15 +1038,6 @@ function exportCSV() {
         Her hedef IP kendi hızında, birbirinden bağımsız ve aynı anda taranır — düşük bir hız (ör. 2-5) her hedefin görünürdeki tarama izini düşük tutar, hedef sayısı arttıkça toplam hız da artar. Tahmini süre: <strong>{{ estimatedDuration }}</strong> ({{ estimatedPortCount }} port/hedef).
         Ön ayarlar hem hızı hem port yanıt bekleme sürelerini (aşağıdaki Gelişmiş Ayarlar) birlikte ayarlar — buradan seçtikten sonra istersen o ayarları elle de ince ayar yapabilirsin, değişiklik anında yansır.
       </p>
-      <label v-if="portMode === 'custom'" class="field">
-        <span>Portlar</span>
-        <input v-model="customPorts" autocomplete="off" placeholder="22,80,443,1000-2000" :disabled="running" />
-        <span class="receiver-address-meta">Virgülle ayrılmış port listesi ve/veya aralık ("başlangıç-bitiş") — ikisi birlikte de yazılabilir.</span>
-      </label>
-      <p v-if="portMode === 'full'" class="mail-receiver-status-note">
-        Tüm portlar seçildi — güvenli (düşük) bir hızla bu gerçekten saatler sürer, bu port taraması tespit sistemlerinden kaçınmanın doğal bedelidir. Hızlı ama daha görünür bir tarama istiyorsan hızı artırabilirsin.
-      </p>
-
       <div class="field">
         <span>Tarama Kaynağı</span>
         <div class="segmented-control audit-origin-presets">
@@ -1112,32 +1168,41 @@ function exportCSV() {
         <p v-if="calibrationProgressText" class="mail-receiver-status-note">{{ calibrationProgressText }}</p>
         <p v-if="calibrationError" class="inline-error">{{ calibrationError }}</p>
 
-        <section v-if="calibrationSteps.length" class="audit-calibration-steps">
-          <button type="button" class="secondary-button" @click="showRampSteps = !showRampSteps">
-            <ChevronUp v-if="showRampSteps" :size="14" />
-            <ChevronDown v-else :size="14" />
-            <span>{{ showRampSteps ? 'Hız Rampasını Gizle' : 'Hız Rampasını Göster (Canlı)' }}</span>
-          </button>
-          <template v-if="showRampSteps">
-            <h4 class="whois-section-title">Hız Rampası — Canlı</h4>
-            <ul class="receiver-conversation">
-              <li v-for="(s, i) in calibrationSteps.slice(-30).reverse()" :key="i" class="receiver-bubble">
-                <strong>{{ s.ip }}</strong> — {{ phaseLabel(s.phase) }}, adım {{ s.step }}: {{ s.rate.toFixed(1) }} port/sn
-                <span :class="s.degraded ? 'inline-error' : ''">{{ s.degraded ? ' → bozuldu' : ' → iyi' }}</span>
-              </li>
-            </ul>
-          </template>
+        <section v-if="calibrationBoxes.size" class="audit-calibration-grid">
+          <div v-for="box in calibrationBoxes.values()" :key="box.ip" class="audit-calibration-box">
+            <div class="audit-calibration-box-head">
+              <span class="dns-mono">{{ box.ip }}</span>
+              <span v-if="box.deviceName" class="receiver-address-meta">{{ box.deviceName }}</span>
+            </div>
+            <p v-if="calibBoxPending(box)" class="mail-receiver-status-note audit-calib-pending">Hesaplanıyor...</p>
+
+            <div v-for="src in calibActiveSources(box)" :key="src" class="audit-calibration-source" :class="src">
+              <span class="audit-source-badge" :class="src">{{ sourceLabel(src) }}</span>
+
+              <div v-if="box.sources[src]!.final" class="audit-calib-final">
+                Maks. Hız: <strong>{{ box.sources[src]!.final!.rate.toFixed(1) }} port/sn</strong>
+              </div>
+              <ul v-else class="audit-calib-live-steps">
+                <li v-for="(s, i) in box.sources[src]!.live" :key="i">
+                  {{ phaseLabel(s.phase) }} adım {{ s.step }}: {{ s.rate.toFixed(1) }} port/sn
+                  <span :class="s.degraded ? 'inline-error' : ''">{{ s.degraded ? '→ bozuldu' : '→ iyi' }}</span>
+                </li>
+                <li v-if="!box.sources[src]!.live.length" class="dns-empty">RTT ölçülüyor...</li>
+              </ul>
+            </div>
+          </div>
         </section>
 
         <div v-if="calibrationSummary" class="audit-calibration-result">
           <table class="audit-report-table">
             <thead>
-              <tr><th>IP</th><th>Konum</th><th>Önerilen Timeout (ms)</th><th>Önerilen Hız (port/sn)</th></tr>
+              <tr><th>IP</th><th>Konum</th><th>Kaynak</th><th>Önerilen Timeout (ms)</th><th>Önerilen Hız (port/sn)</th></tr>
             </thead>
             <tbody>
-              <tr v-for="t in calibrationSummary.targets" :key="t.ip">
+              <tr v-for="t in calibrationSummary.targets" :key="t.ip + ':' + t.source">
                 <td class="dns-mono">{{ t.ip }}</td>
                 <td>{{ t.isDomestic ? 'Yurt İçi' : 'Yurt Dışı' }}</td>
+                <td><span class="audit-source-badge" :class="t.source">{{ sourceLabel(t.source) }}</span></td>
                 <td class="dns-mono">{{ t.recommendedDialTimeoutMs }}{{ !t.timeoutCalibrated ? ' (varsayılan — hiç yanıt alınamadı)' : '' }}</td>
                 <td class="dns-mono">{{ t.recommendedRatePerSecond.toFixed(1) }}</td>
               </tr>

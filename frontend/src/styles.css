@@ -2613,8 +2613,13 @@ th.sortable-th:hover {
   font-weight: 600;
 }
 
-.audit-origin-presets {
+.audit-origin-presets,
+.audit-scope-presets {
   margin-top: 8px;
+}
+
+.audit-scope-custom {
+  margin-top: 10px;
 }
 
 .audit-live-split-grid {
@@ -2812,6 +2817,78 @@ th.sortable-th:hover {
 .audit-source-badge.remote {
   background: #fde8cc;
   color: #a15c00;
+}
+
+/* Sınırları Tespit Et — her girilen IP için bir kutucuk; içinde o IP'nin
+   ölçüldüğü her yolun (yerel/uzak sunucu) canlı adımları ya da bitince
+   sadece azami hızı gösterilir. */
+.audit-calibration-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.audit-calibration-box {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.audit-calibration-box-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-weight: 700;
+}
+
+.audit-calib-pending {
+  margin: 0 0 8px;
+  font-size: 11px;
+}
+
+.audit-calibration-source {
+  padding: 6px 8px;
+  border-left: 3px solid var(--border);
+  margin-bottom: 6px;
+  border-radius: 0 6px 6px 0;
+}
+
+.audit-calibration-source:last-child {
+  margin-bottom: 0;
+}
+
+.audit-calibration-source.local {
+  border-left-color: var(--green);
+  background: var(--green-soft);
+}
+
+.audit-calibration-source.remote {
+  border-left-color: #e0a300;
+  background: #fdf6e5;
+}
+
+.audit-calib-live-steps {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.audit-calib-live-steps li {
+  padding: 1px 0;
+}
+
+.audit-calib-final {
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+.audit-calib-final strong {
+  font-variant-numeric: tabular-nums;
 }
 
 /* "Her İkisi" (dual) modu: ortak bulgular yerel(yeşil)/uzak(turuncu) ile

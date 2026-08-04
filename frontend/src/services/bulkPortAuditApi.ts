@@ -101,8 +101,14 @@ export type CalibrationStreamHandlers = {
     step: number,
     rate: number,
     degraded: boolean,
+    source: 'local' | 'remote',
   ) => void
-  onTargetResult?: (targetIndex: number, ip: string, result: import('../types/bulkPortAudit').CalibrationTargetResult) => void
+  onTargetResult?: (
+    targetIndex: number,
+    ip: string,
+    result: import('../types/bulkPortAudit').CalibrationTargetResult,
+    source: 'local' | 'remote',
+  ) => void
   onDone?: (summary: import('../types/bulkPortAudit').CalibrationSummary) => void
   onStopped?: () => void
   onError?: (message: string) => void
@@ -116,9 +122,9 @@ export function streamCalibrationJob(jobId: string, handlers: CalibrationStreamH
     if (event.type === 'started') {
       handlers.onStarted?.(event.targetCount)
     } else if (event.type === 'target_progress') {
-      handlers.onTargetProgress?.(event.targetIndex, event.targetCount, event.ip, event.phase, event.step, event.rate, event.degraded)
+      handlers.onTargetProgress?.(event.targetIndex, event.targetCount, event.ip, event.phase, event.step, event.rate, event.degraded, event.source)
     } else if (event.type === 'target_result') {
-      handlers.onTargetResult?.(event.targetIndex, event.ip, event.result)
+      handlers.onTargetResult?.(event.targetIndex, event.ip, event.result, event.source)
     } else if (event.type === 'done') {
       handlers.onDone?.(event.summary)
       source.close()
