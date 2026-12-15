@@ -3125,6 +3125,12 @@ th.sortable-th:hover {
   color: var(--green);
 }
 
+.audit-export-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .receiver-filter-field {
   margin: 10px 0 14px;
 }

@@ -65,6 +65,8 @@ const categoryLabels: Record<string, string> = {
   syn_flood: 'SYN Flood',
   icmp_flood: 'ICMP Flood (Ping Flood)',
   arp_spoof: 'ARP Spoofing Şüphesi',
+  malicious_payload: 'Zararlı Payload İçeriği',
+  correlated_attack: 'Korelasyonlu Saldırı',
 }
 
 onUnmounted(() => stop?.())

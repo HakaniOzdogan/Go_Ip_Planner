@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ChevronDown, ChevronUp, Download, Gauge, Plug, Plus, ScanSearch, Square, Trash2, Upload } from '@lucide/vue'
+import { ChevronDown, ChevronUp, Download, FileSpreadsheet, FileText, Gauge, Plug, Plus, ScanSearch, Square, Trash2, Upload } from '@lucide/vue'
+import jsPDF from 'jspdf'
+import autoTable from 'jspdf-autotable'
+import { Document, HeadingLevel, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from 'docx'
 import {
   createAuditJob,
   streamAuditJob,
@@ -899,19 +902,164 @@ function toggleGroup(key: string) {
   else expandedGroups.value.add(key)
 }
 
+// Rapor CSV/PDF/Word arasında paylaşılan tek bir veri kaynağından üretilir —
+// "Her İkisi" (dual) modunda tek bir "Açık Portlar" sütunu yanıltıcı olurdu
+// (bkz. dualPortCategories), o yüzden o modda üç ayrı sütuna (Ortak/Sadece
+// Yerel/Sadece Uzak Sunucu) bölünür; diğer modlarda tek "Açık Portlar" +
+// "Kaynak" sütunu yeterli. groups, dışa aktarımların hepsinin ekrandaki
+// Bayi > Müşteri gruplamasıyla birebir aynı sırada/başlıkta çıkması için
+// groupedReport ile aynı hiyerarşiyi taşır.
+type ExportGroup = { dealerName: string; customerName: string; rows: string[][] }
+function buildExportData(): { headers: string[]; groups: ExportGroup[]; isDual: boolean } {
+  const isDual = origin.value === 'dual'
+  const headers = isDual
+    ? ['Cihaz', 'IP', 'Konum', 'Ortak Portlar', 'Sadece Yerel', 'Sadece Uzak Sunucu']
+    : ['Cihaz', 'IP', 'Konum', 'Kaynak', 'Açık Portlar']
+
+  const groups: ExportGroup[] = []
+  for (const dealer of groupedReport.value) {
+    for (const customer of dealer.customers) {
+      const rows: string[][] = []
+      for (const target of customer.targets) {
+        const location = target.isDomestic ? 'Yurt İçi' : 'Yurt Dışı'
+        if (isDual) {
+          const cats = dualPortCategories(target)
+          rows.push([
+            target.deviceName || '—',
+            target.ip,
+            location,
+            cats.both.join(', ') || '—',
+            cats.local.join(', ') || '—',
+            cats.remote.join(', ') || '—',
+          ])
+        } else {
+          rows.push([target.deviceName || '—', target.ip, location, sourceLabel(targetSource(target)), target.openPorts.join(', ')])
+        }
+      }
+      if (rows.length) {
+        groups.push({ dealerName: dealer.dealerName || '(Bayi belirtilmemiş)', customerName: customer.customerName || '(Müşteri belirtilmemiş)', rows })
+      }
+    }
+  }
+  return { headers, groups, isDual }
+}
+
+function exportFileName(ext: string): string {
+  return `port-denetim-raporu-${new Date().toISOString().slice(0, 10)}.${ext}`
+}
+
 function exportCSV() {
   if (!result.value) return
-  const rows = [['Bayi', 'Müşteri', 'Cihaz', 'IP', 'Konum', 'Açık Portlar']]
-  for (const target of result.value.targets) {
-    if (!target.openPorts.length) continue
-    rows.push([target.dealerName, target.customerName, target.deviceName, target.ip, target.isDomestic ? 'Yurt İçi' : 'Yurt Dışı', target.openPorts.join(';')])
+  const { headers, groups } = buildExportData()
+  const rows = [['Bayi', 'Müşteri', ...headers]]
+  for (const group of groups) {
+    for (const row of group.rows) rows.push([group.dealerName, group.customerName, ...row])
   }
   const csv = rows.map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(',')).join('\r\n')
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  // BOM olmadan Excel dosyayı Latin-1 sanıp Türkçe karakterleri (ş, ğ, ı, ç,
+  // ö, ü) bozuk gösterir — bu üç bayt Excel'e "bu dosya UTF-8" der.
+  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `port-denetim-raporu-${new Date().toISOString().slice(0, 10)}.csv`
+  link.download = exportFileName('csv')
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+// jsPDF'in yerleşik standart fontları (Helvetica) yalnızca Windows-1252
+// kodlamasını destekler — bu kodlamada ü/ö/ç var ama Türkçe'ye özgü ğ, ş ve
+// noktasız/noktalı büyük İ/ı yok. Özel bir Unicode font gömmek yerine (ki
+// dosya boyutunu ciddi artırır), sadece PDF çıktısında bu birkaç harf en
+// yakın ASCII karşılığına çevrilir — CSV ve Word çıktısı zaten tam Türkçe.
+function turkishToPdfSafe(text: string): string {
+  return text
+    .replace(/ğ/g, 'g').replace(/Ğ/g, 'G')
+    .replace(/ş/g, 's').replace(/Ş/g, 'S')
+    .replace(/ı/g, 'i').replace(/İ/g, 'I')
+}
+
+function exportPDF() {
+  if (!result.value) return
+  const { headers, groups } = buildExportData()
+  const doc = new jsPDF({ orientation: 'landscape' })
+  const title = turkishToPdfSafe('Port Denetim Raporu')
+  const dateLabel = turkishToPdfSafe(`Olusturulma: ${new Date().toLocaleString('tr-TR')}`)
+
+  doc.setFontSize(16)
+  doc.text(title, 14, 15)
+  doc.setFontSize(10)
+  doc.setTextColor(120)
+  doc.text(dateLabel, 14, 21)
+  doc.setTextColor(0)
+
+  let cursorY = 27
+  if (!groups.length) {
+    doc.setFontSize(11)
+    doc.text(turkishToPdfSafe('Acik port bulunamadi.'), 14, cursorY)
+  }
+  for (const group of groups) {
+    const heading = turkishToPdfSafe(`${group.dealerName} — ${group.customerName}`)
+    doc.setFontSize(12)
+    doc.text(heading, 14, cursorY)
+    autoTable(doc, {
+      startY: cursorY + 3,
+      head: [headers.map(turkishToPdfSafe)],
+      body: group.rows.map((row) => row.map(turkishToPdfSafe)),
+      styles: { fontSize: 8, cellPadding: 2 },
+      headStyles: { fillColor: [37, 99, 235] },
+      margin: { left: 14, right: 14 },
+    })
+    cursorY = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10
+    if (cursorY > 180) {
+      doc.addPage()
+      cursorY = 15
+    }
+  }
+  doc.save(exportFileName('pdf'))
+}
+
+async function exportDOCX() {
+  if (!result.value) return
+  const { headers, groups } = buildExportData()
+
+  function headerCell(text: string): TableCell {
+    return new TableCell({
+      shading: { fill: '2563EB' },
+      children: [new Paragraph({ children: [new TextRun({ text, bold: true, color: 'FFFFFF' })] })],
+    })
+  }
+  function bodyCell(text: string): TableCell {
+    return new TableCell({ children: [new Paragraph(text)] })
+  }
+
+  const children: (Paragraph | Table)[] = [
+    new Paragraph({ text: 'Port Denetim Raporu', heading: HeadingLevel.HEADING_1 }),
+    new Paragraph({ text: `Oluşturulma: ${new Date().toLocaleString('tr-TR')}` }),
+  ]
+
+  if (!groups.length) {
+    children.push(new Paragraph({ text: 'Açık port bulunamadı.' }))
+  }
+  for (const group of groups) {
+    children.push(new Paragraph({ text: `${group.dealerName} — ${group.customerName}`, heading: HeadingLevel.HEADING_2 }))
+    children.push(
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        rows: [
+          new TableRow({ children: headers.map(headerCell) }),
+          ...group.rows.map((row) => new TableRow({ children: row.map(bodyCell) })),
+        ],
+      }),
+    )
+  }
+
+  const doc = new Document({ sections: [{ children }] })
+  const blob = await Packer.toBlob(doc)
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = exportFileName('docx')
   link.click()
   URL.revokeObjectURL(url)
 }
@@ -1479,10 +1627,20 @@ function exportCSV() {
     <section v-if="result" class="audit-report">
       <div class="receiver-mails-head">
         <h3 class="whois-section-title">Rapor</h3>
-        <button type="button" class="secondary-button" @click="exportCSV">
-          <Download :size="14" />
-          <span>CSV Olarak Dışa Aktar</span>
-        </button>
+        <div class="audit-export-buttons">
+          <button type="button" class="secondary-button" @click="exportCSV">
+            <FileSpreadsheet :size="14" />
+            <span>CSV</span>
+          </button>
+          <button type="button" class="secondary-button" @click="exportPDF">
+            <FileText :size="14" />
+            <span>PDF</span>
+          </button>
+          <button type="button" class="secondary-button" @click="exportDOCX">
+            <Download :size="14" />
+            <span>Word</span>
+          </button>
+        </div>
       </div>
       <p v-if="!groupedReport.length" class="dns-empty">Açık port bulunamadı.</p>
       <div v-for="dealer in groupedReport" :key="dealer.dealerName" class="audit-report-dealer">
